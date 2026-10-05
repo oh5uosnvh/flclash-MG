@@ -19,6 +19,6 @@
   FastUP 版用 `fastup-mux`）；ViewTurbo SS 走 `core/go.mod replace`。
 - 协议在 Clash 配置中的类型：`x365`（非标准 VLESS）、`xhttp`（黑石官方字段直收）、
   `anytls`（#SL 后缀显式闪连）、`ss`（`#viewTurbo` 后缀）、`trojan`（FastUP mpw）、`oppa`。
-- 完整可构建工程：flclash-private（通用四协议）与 FlClash-fastup（FastUP 版），
-  本仓库为其魔改源码归类视图。
+- `archive/` = 两个完整可构建 FlClash 工程的全量归档（flclash-private 通用四协议版、
+  FlClash-fastup FastUP 版），内容与源仓库工作树字节一致。
 - NekoBox 侧魔改见姊妹仓库 **Nekobox-MG**。

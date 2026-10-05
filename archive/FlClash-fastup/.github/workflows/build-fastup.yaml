@@ -1,0 +1,139 @@
+name: Build FlClash FastUP
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+env:
+  FLUTTER_VERSION: '3.44.4'
+
+jobs:
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          token: ${{ secrets.GH_PAT }}
+
+      - name: Free disk space
+        run: |
+          # Keep Android NDKs: Flutter Native Assets requires 27.3, while
+          # FlClash Gradle/CMake pins 28.2 (r28c). Purge unrelated images only.
+          sudo rm -rf /usr/local/lib/android/sdk/emulator \
+            /usr/local/lib/android/sdk/system-images \
+            /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune -a -f || true
+          df -h /
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.4'
+          cache-dependency-path: core/go.sum
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: master
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Setup NDK
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r28c
+          add-to-path: true
+          link-to-sdk: true
+
+      - name: Ensure Flutter Native Assets NDK
+        run: |
+          if [ ! -d "$ANDROID_SDK_ROOT/ndk/27.3.13750724/toolchains/llvm/prebuilt" ]; then
+            yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;27.3.13750724"
+          fi
+          test -d "$ANDROID_SDK_ROOT/ndk/27.3.13750724/toolchains/llvm/prebuilt"
+          test -d "$ANDROID_SDK_ROOT/ndk/28.2.13676358/toolchains/llvm/prebuilt"
+          df -h /
+
+      - name: Verify FastUP patch
+        run: |
+          echo "=== Checking FastUP modifications ==="
+          grep -n "FastUPKey\|Mpw\|crypto/md5" core/Clash.Meta/adapter/outbound/trojan.go
+          grep -n "fastup-h2mux\|auto-wrap\|NewSingMux" core/Clash.Meta/adapter/parser.go
+          grep -n "client-fingerprint.*chrome\|ClientFingerprint = \"chrome\"" core/Clash.Meta/adapter/outbound/trojan.go
+          echo "=== All checks passed ==="
+
+      - name: Diagnose runner memory
+        run: |
+          free -h
+          df -h /
+
+      - name: Get Flutter Dependency
+        run: |
+          flutter --version
+          flutter pub get
+
+      - name: Setup
+        run: |
+          set -o pipefail
+          dart setup.dart android -v 2>&1 | tee /tmp/setup-build.log
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-setup-build-log
+          path: /tmp/setup-build.log
+          if-no-files-found: ignore
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlClash-fastup-android
+          path: ./dist
+          overwrite: true
+
+  build-windows:
+    name: Build Windows
+    runs-on: Windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          token: ${{ secrets.GH_PAT }}
+
+      - name: Enable git long paths
+        run: git config --global core.longpaths true
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.4'
+          cache-dependency-path: core/go.sum
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: master
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Get Flutter Dependency
+        run: |
+          flutter --version
+          flutter pub get
+
+      - name: Setup
+        run: dart setup.dart windows -v
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlClash-fastup-windows
+          path: ./dist
+          overwrite: true

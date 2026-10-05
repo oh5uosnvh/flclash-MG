@@ -16,4 +16,11 @@ FlClash 魔改协议源码与构建管线汇总。仅归类整理，文件内容
 
 精确来源（仓库 / 分支 / commit）见 `IMPORT.md`。
 
+## 归档（完整可构建工程）
+
+| 文件夹 | 内容 | commit |
+|---|---|---|
+| `archive/flclash-private` | 通用四协议版 FlClash 完整工程（x365 / 黑石 xhttp / ViewTurbo / 闪连 集成 + CI） | 7979bf3 |
+| `archive/FlClash-fastup` | FastUP 版 FlClash 完整工程 | 2204585 |
+
 NekoBox 侧魔改见姊妹仓库 **Nekobox-MG**。
