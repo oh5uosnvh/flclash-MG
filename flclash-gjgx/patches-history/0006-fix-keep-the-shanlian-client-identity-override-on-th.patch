@@ -1,0 +1,120 @@
+From aa07c2b67e5c321993aff1283a35023187ba00a2 Mon Sep 17 00:00:00 2001
+From: flclash-mods <mods@flclash.local>
+Date: Thu, 24 Sep 2026 22:31:56 +0800
+Subject: [PATCH 6/6] fix: keep the shanlian client-identity override on the
+ new anytls metadata pipeline
+
+The rebased Shanlian commit folded clientName into NewClientSession's
+clientMetadata parameter, which left conflict residue and dropped the
+override. Restore it as an explicit second argument: clientMetadata keeps
+upstream's profile-supplied value (empty by default since v1.19.30) and
+clientName only carries the private sing-anytls/0.0.11 identity.
+---
+ transport/anytls/client.go               |  4 --
+ transport/anytls/session/session_test.go | 58 ++++++++++++++----------
+ 2 files changed, 35 insertions(+), 27 deletions(-)
+
+diff --git a/transport/anytls/client.go b/transport/anytls/client.go
+index 30333ea6..b12770a3 100644
+--- a/transport/anytls/client.go
++++ b/transport/anytls/client.go
+@@ -103,11 +103,7 @@ func NewClient(ctx context.Context, config ClientConfig) *Client {
+ 	}
+ 	// Initialize the padding state of this client
+ 	padding.UpdatePaddingScheme(padding.DefaultPaddingScheme, &c.padding)
+-<<<<<<< HEAD
+-	c.sessionClient = session.NewClient(ctx, c.createOutboundTLSConnection, &c.padding, config.ClientMetadata, config.IdleSessionCheckInterval, config.IdleSessionTimeout, config.MinIdleSession, config.DisableReuse)
+-=======
+ 	c.sessionClient = session.NewClient(ctx, c.createOutboundTLSConnection, &c.padding, config.ClientMetadata, config.IdleSessionCheckInterval, config.IdleSessionTimeout, config.MinIdleSession, config.DisableReuse, clientName)
+->>>>>>> a7ee1b1 (feat: private Shanlian AnyTLS compatibility)
+ 	return c
+ }
+ 
+diff --git a/transport/anytls/session/session_test.go b/transport/anytls/session/session_test.go
+index cd1854be..fe171204 100644
+--- a/transport/anytls/session/session_test.go
++++ b/transport/anytls/session/session_test.go
+@@ -10,17 +10,21 @@ import (
+ 	"github.com/metacubex/mihomo/transport/anytls/padding"
+ )
+ 
+-func TestClientSessionUsesConfiguredClientName(t *testing.T) {
++// shanlianClientName is the identity Shanlian/LightXtreme servers require; it
++// arrives as the private override of the profile-supplied client metadata.
++const shanlianClientName = "sing-anytls/0.0.11"
++
++func newTestSession(t *testing.T, clientMetadata, clientName string) string {
++	t.Helper()
+ 	conn, peer := net.Pipe()
+-	defer peer.Close()
++	t.Cleanup(func() { peer.Close() })
+ 
+ 	var paddingFactory atomic.Pointer[padding.PaddingFactory]
+ 	paddingFactory.Store(padding.NewPaddingFactory(padding.DefaultPaddingScheme))
+ 
+-	const clientName = "sing-anytls/0.0.11"
+-	s := NewClientSession(conn, &paddingFactory, clientName)
++	s := NewClientSession(conn, &paddingFactory, clientMetadata, clientName)
+ 	s.Run()
+-	defer s.Close()
++	t.Cleanup(func() { s.Close() })
+ 
+ 	if len(s.buffer) < headerOverHeadSize {
+ 		t.Fatalf("settings buffer length = %d, want at least %d", len(s.buffer), headerOverHeadSize)
+@@ -32,26 +36,34 @@ func TestClientSessionUsesConfiguredClientName(t *testing.T) {
+ 	if len(s.buffer) < headerOverHeadSize+length {
+ 		t.Fatalf("settings buffer length = %d, payload length = %d", len(s.buffer), length)
+ 	}
+-	settings := string(s.buffer[headerOverHeadSize : headerOverHeadSize+length])
+-	if !strings.Contains(settings, "client="+clientName) {
+-		t.Fatalf("settings = %q, missing client name", settings)
+-	}
++	return string(s.buffer[headerOverHeadSize : headerOverHeadSize+length])
+ }
+ 
+-func TestClientSessionDefaultsClientName(t *testing.T) {
+-	conn, peer := net.Pipe()
+-	defer peer.Close()
+-
+-	var paddingFactory atomic.Pointer[padding.PaddingFactory]
+-	paddingFactory.Store(padding.NewPaddingFactory(padding.DefaultPaddingScheme))
+-
+-	s := NewClientSession(conn, &paddingFactory, "")
+-	s.Run()
+-	defer s.Close()
++// Upstream stopped advertising any client identity by default (v1.19.30), so an
++// ordinary node must keep sending an empty `client` field.
++func TestClientSessionKeepsEmptyIdentityForStockNodes(t *testing.T) {
++	settings := newTestSession(t, "", "")
++	if !strings.Contains(settings, "client=") {
++		t.Fatalf("settings = %q, missing client key", settings)
++	}
++	if strings.Contains(settings, "sing-anytls") {
++		t.Fatalf("settings = %q, plain AnyTLS must not advertise the shanlian identity", settings)
++	}
++}
+ 
+-	length := int(binary.BigEndian.Uint16(s.buffer[5:7]))
+-	settings := string(s.buffer[headerOverHeadSize : headerOverHeadSize+length])
+-	if !strings.Contains(settings, "client=mihomo/") {
+-		t.Fatalf("settings = %q, missing default mihomo client name", settings)
++func TestClientSessionUsesConfiguredClientMetadata(t *testing.T) {
++	settings := newTestSession(t, "my-client/1.0", "")
++	if !strings.Contains(settings, "client=my-client/1.0") {
++		t.Fatalf("settings = %q, missing configured client metadata", settings)
+ 	}
+ }
++
++func TestClientSessionShanlianOverrideWins(t *testing.T) {
++	settings := newTestSession(t, "my-client/1.0", shanlianClientName)
++	if !strings.Contains(settings, "client="+shanlianClientName) {
++		t.Fatalf("settings = %q, missing shanlian client name", settings)
++	}
++	if strings.Contains(settings, "my-client/1.0") {
++		t.Fatalf("settings = %q, shanlian override did not replace client metadata", settings)
++	}
++}
+\ No newline at end of file
+-- 
+2.47.3
+

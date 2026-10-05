@@ -1,0 +1,4 @@
+[submodule "core/Clash.Meta"]
+	path = core/Clash.Meta
+	url = https://github.com/oh5uosnvh/clash-meta-mods.git
+	branch = fastup-mux

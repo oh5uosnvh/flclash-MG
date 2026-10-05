@@ -1,0 +1,106 @@
+From c7b333f1d45424b2bc3d100152d1eb7c90dee3e1 Mon Sep 17 00:00:00 2001
+From: oh5uosnvh <oh5uosnvh@users.noreply.github.com>
+Date: Wed, 2 Sep 2026 22:01:50 +0800
+Subject: [PATCH 5/6] feat: FastUP trojan full compatibility (mpw + forced
+ sing-mux h2mux + chrome uTLS)
+
+- TrojanOption.Mpw field: effective = mpw==''? password : md5hex(password+mpw), then standard sha224 trojan key
+- parser: mpw non-empty -> auto-wrap SingMux (h2mux) unless smux explicitly configured; server only accepts mux sessions
+- default client-fingerprint=chrome (uTLS) when mpw set and none pinned
+---
+ adapter/outbound/trojan.go | 23 ++++++++++++++++++++++-
+ adapter/parser.go          | 20 ++++++++++++++++++++
+ 2 files changed, 42 insertions(+), 1 deletion(-)
+
+diff --git a/adapter/outbound/trojan.go b/adapter/outbound/trojan.go
+index d581e80a..5f8d0503 100644
+--- a/adapter/outbound/trojan.go
++++ b/adapter/outbound/trojan.go
+@@ -2,6 +2,8 @@ package outbound
+ 
+ import (
+ 	"context"
++	"crypto/md5"
++	"encoding/hex"
+ 	"errors"
+ 	"fmt"
+ 	"net"
+@@ -65,9 +67,22 @@ type TrojanOption struct {
+ 	GrpcOpts          GrpcOptions      `proxy:"grpc-opts,omitempty"`
+ 	WSOpts            WSOptions        `proxy:"ws-opts,omitempty"`
+ 	SSOpts            TrojanSSOption   `proxy:"ss-opts,omitempty"`
++	Mpw               string           `proxy:"mpw,omitempty"`
+ 	ClientFingerprint string           `proxy:"client-fingerprint,omitempty"`
+ }
+ 
++// FastUPKey implements the FastUP modified trojan key derivation.
++// effective = mpw == "" ? password : lowercase_hex(MD5(password || mpw))
++// The trojan layer then computes key = sha224hex(effective) as usual,
++// which is identical to the original FastUP client (verified on real servers).
++func FastUPKey(password, mpw string) string {
++	if mpw == "" {
++		return password
++	}
++	h := md5.Sum([]byte(password + mpw))
++	return hex.EncodeToString(h[:])
++}
++
+ // TrojanSSOption from https://github.com/p4gefau1t/trojan-go/blob/v0.10.6/tunnel/shadowsocks/config.go#L5
+ type TrojanSSOption struct {
+ 	Enabled  bool   `proxy:"enabled,omitempty"`
+@@ -283,6 +298,12 @@ func (t *Trojan) Close() error {
+ func NewTrojan(option TrojanOption) (*Trojan, error) {
+ 	addr := net.JoinHostPort(option.Server, strconv.Itoa(option.Port))
+ 
++	// FastUP: default to Chrome uTLS fingerprint when the private mpw
++	// derivation is active and the user has not pinned one explicitly.
++	if option.Mpw != "" && option.ClientFingerprint == "" {
++		option.ClientFingerprint = "chrome"
++	}
++
+ 	if option.SNI == "" {
+ 		option.SNI = option.Server
+ 	}
+@@ -301,7 +322,7 @@ func NewTrojan(option TrojanOption) (*Trojan, error) {
+ 			Prefer:       option.IPVersion,
+ 		}),
+ 		option:      &option,
+-		hexPassword: trojan.Key(option.Password),
++		hexPassword: trojan.Key(FastUPKey(option.Password, option.Mpw)),
+ 	}
+ 	t.dialer = option.NewDialer(t.DialOptions())
+ 
+diff --git a/adapter/parser.go b/adapter/parser.go
+index ed43b7f4..a37b4885 100644
+--- a/adapter/parser.go
++++ b/adapter/parser.go
+@@ -252,6 +252,26 @@ func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error)
+ 		return nil, err
+ 	}
+ 
++	// FastUP: the server only accepts sing-mux (h2mux) sessions on top of the
++	// derived-key trojan handshake — a bare trojan stream is rejected (502).
++	// When the mpw derivation is active, automatically wrap the proxy with
++	// SingMux (h2mux, same wire format as sing-box v1.11 / sing-mux v0.3.x)
++	// unless the user already configured smux explicitly.
++	if proxyType == "trojan" && proxy != nil {
++		if mpwValue, ok := mapping["mpw"].(string); ok && mpwValue != "" {
++			if _, muxExist := mapping["smux"].(map[string]any); !muxExist {
++				muxOption := &outbound.SingMuxOption{
++					Enabled:  true,
++					Protocol: "h2mux",
++				}
++				proxy, err = outbound.NewSingMux(*muxOption, proxy)
++				if err != nil {
++					return nil, err
++				}
++			}
++		}
++	}
++
+ 	if muxMapping, muxExist := mapping["smux"].(map[string]any); muxExist {
+ 		muxOption := &outbound.SingMuxOption{}
+ 		err = decoder.Decode(muxMapping, muxOption)
+-- 
+2.47.3
+

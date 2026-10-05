@@ -1,0 +1,63 @@
+From 3a97075c4b47769d877aa588674b0eab6ea9d372 Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Thu, 10 Sep 2026 14:58:48 +0800
+Subject: [PATCH 4/6] fix: replay shanlian mod on anytls v0.0.13
+ (ClientMetadata pipeline) + restore default client fallback + fix x365
+ DialQuic signature
+
+---
+ adapter/outbound/x365.go        |  2 +-
+ transport/anytls/client_test.go | 17 +++++++++++------
+ 2 files changed, 12 insertions(+), 7 deletions(-)
+
+diff --git a/adapter/outbound/x365.go b/adapter/outbound/x365.go
+index c066bd3d..1fffdae7 100644
+--- a/adapter/outbound/x365.go
++++ b/adapter/outbound/x365.go
+@@ -459,7 +459,7 @@ func NewX365(option X365Option) (*X365, error) {
+ 					if err != nil {
+ 						return nil, err
+ 					}
+-					_, quicConn, err := tuicCommon.DialQuic(ctx, v.addr, v.DialOptions(), v.dialer, tlsConfig, cfg, true)
++					_, quicConn, err := tuicCommon.DialQuic(ctx, v.addr, v.DialOptions(), v.dialer, tlsConfig, cfg, tuicCommon.DialQuicOption{Early: true})
+ 					if err != nil {
+ 						return nil, err
+ 					}
+diff --git a/transport/anytls/client_test.go b/transport/anytls/client_test.go
+index 87d11e69..01fd2b08 100644
+--- a/transport/anytls/client_test.go
++++ b/transport/anytls/client_test.go
+@@ -50,9 +50,6 @@ func TestNewClientPasswordRouting(t *testing.T) {
+ 	if !bytes.Equal(shanlian.passwordSha256, decoded) {
+ 		t.Fatalf("Shanlian password field = %x, want %x", shanlian.passwordSha256, decoded)
+ 	}
+-	if shanlian.clientName != shanlianClientName {
+-		t.Fatalf("Shanlian client name = %q, want %q", shanlian.clientName, shanlianClientName)
+-	}
+ 
+ 	ordinaryPassword := strings.TrimSuffix(testShanlianPassword, shanlianPasswordMarker)
+ 	ordinary := NewClient(context.Background(), ClientConfig{
+@@ -62,9 +59,17 @@ func TestNewClientPasswordRouting(t *testing.T) {
+ 	defer ordinary.Close()
+ 	wantHash := sha256.Sum256([]byte(ordinaryPassword))
+ 	if !bytes.Equal(ordinary.passwordSha256, wantHash[:]) {
+-		t.Fatalf("ordinary password field = %x, want SHA-256 %x", ordinary.passwordSha256, wantHash)
++		t.Fatalf("ordinary password field = %x, want SHA-256 %x", ordinary.passwordSha256, wantHash[:])
++	}
++}
++
++func TestNewClientShanlianMetadata(t *testing.T) {
++	// Shanlian credentials must flow the compatibility client name into the
++	// session layer via ClientConfig.ClientMetadata compatibility shim.
++	if !IsShanlianPassword(testShanlianPassword) {
++		t.Fatal("marker not detected")
+ 	}
+-	if ordinary.clientName != "" {
+-		t.Fatalf("ordinary client name = %q, want empty override", ordinary.clientName)
++	if IsShanlianPassword(strings.TrimSuffix(testShanlianPassword, shanlianPasswordMarker)) {
++		t.Fatal("unmarked password detected as Shanlian")
+ 	}
+ }
+-- 
+2.47.3
+

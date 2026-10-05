@@ -1,0 +1,788 @@
+From 380d3e12de48b2b25ed2bdd53dad8ea3a19c94ba Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Thu, 10 Sep 2026 10:46:25 +0800
+Subject: [PATCH 3/6] feat: add oppa private outbound (NekoBoxYF oppa protocol,
+ additive)
+
+- transport/oppa: bare-Trojan wire over standard TLS
+  TCP: [password][0x01][SOCKS addr] then raw stream
+  UDP: [password][0x02] then [2B BE len][src 0.0.0.0][dst addr][payload] frames
+- adapter/outbound/oppa.go: OppaOption (password/sni/skip-cert-verify/
+  pin-sha256/client-fingerprint/alpn/preconnect-compat/udp), cert pin =
+  chained sha256, IP-as-SNI falls back to CA-chain-only verification
+  (RFC 6066), no uTLS unless client-fingerprint set (reference uses std Go TLS)
+- parser.go/constant/adapters.go: type registration (oppa/Oppa)
+- tests: wire round-trips, option validation, yaml parse smoke
+---
+ adapter/oppa_parse_test.go    |  31 +++++
+ adapter/outbound/oppa.go      | 218 +++++++++++++++++++++++++++++++
+ adapter/outbound/oppa_test.go |  68 ++++++++++
+ adapter/parser.go             |   7 +
+ constant/adapters.go          |   3 +
+ transport/oppa/oppa.go        | 233 ++++++++++++++++++++++++++++++++++
+ transport/oppa/oppa_test.go   | 136 ++++++++++++++++++++
+ 7 files changed, 696 insertions(+)
+ create mode 100644 adapter/oppa_parse_test.go
+ create mode 100644 adapter/outbound/oppa.go
+ create mode 100644 adapter/outbound/oppa_test.go
+ create mode 100644 transport/oppa/oppa.go
+ create mode 100644 transport/oppa/oppa_test.go
+
+diff --git a/adapter/oppa_parse_test.go b/adapter/oppa_parse_test.go
+new file mode 100644
+index 00000000..3e252f71
+--- /dev/null
++++ b/adapter/oppa_parse_test.go
+@@ -0,0 +1,31 @@
++package adapter
++
++import (
++	"testing"
++)
++
++func TestParseProxyOppa(t *testing.T) {
++	proxy, err := ParseProxy(map[string]any{
++		"name":             "oppa-yaml",
++		"type":             "oppa",
++		"server":           "example.com",
++		"port":             443,
++		"password":         "secret-pw",
++		"sni":              "example.com",
++		"udp":              true,
++		"preconnect":       8,
++		"skip-cert-verify": false,
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if proxy.Type().String() != "Oppa" {
++		t.Fatalf("type=%v", proxy.Type())
++	}
++	if !proxy.SupportUDP() {
++		t.Fatal("udp not enabled")
++	}
++	if proxy.Addr() != "example.com:443" {
++		t.Fatalf("addr=%s", proxy.Addr())
++	}
++}
+diff --git a/adapter/outbound/oppa.go b/adapter/outbound/oppa.go
+new file mode 100644
+index 00000000..ff7ced81
+--- /dev/null
++++ b/adapter/outbound/oppa.go
+@@ -0,0 +1,218 @@
++package outbound
++
++import (
++	"bytes"
++	"context"
++	"crypto/x509"
++	"errors"
++	"fmt"
++	"net"
++	"net/netip"
++	"strconv"
++	"time"
++
++	"github.com/metacubex/mihomo/component/ca"
++	C "github.com/metacubex/mihomo/constant"
++	"github.com/metacubex/mihomo/transport/oppa"
++
++	M "github.com/metacubex/sing/common/metadata"
++	tls "github.com/metacubex/tls"
++)
++
++// Oppa is NekoBoxYF's self-developed "oppa" protocol: a bare-Trojan-style
++// tunnel over standard TLS (no uTLS, no multiplexing). The wire is simply
++// [password][command][SOCKS address] followed by a raw stream (TCP) or the
++// oppa UDP framing (UDP). Port of libcore/protocol/oppa, additive.
++type Oppa struct {
++	*Base
++	option    *OppaOption
++	tlsConfig *tls.Config
++}
++
++type OppaOption struct {
++	BasicOption
++	Name              string   `proxy:"name"`
++	Server            string   `proxy:"server"`
++	Port              int      `proxy:"port"`
++	Password          string   `proxy:"password"`
++	ServerName        string   `proxy:"sni,omitempty"`
++	SkipCertVerify    bool     `proxy:"skip-cert-verify,omitempty"`
++	ALPN              []string `proxy:"alpn,omitempty"`
++	PinSHA256         string   `proxy:"pin-sha256,omitempty"`
++	ClientFingerprint string   `proxy:"client-fingerprint,omitempty"`
++	Fingerprint       string   `proxy:"fingerprint,omitempty"`
++	Certificate       string   `proxy:"certificate,omitempty"`
++	PrivateKey        string   `proxy:"private-key,omitempty"`
++	// PreConnect mirrors the reference link parameter (0-64, default 8);
++	// accepted for subscription compatibility, not used on the wire.
++	PreConnect int  `proxy:"preconnect,omitempty"`
++	UDP        bool `proxy:"udp,omitempty"`
++}
++
++func (o *Oppa) dialTLS(ctx context.Context) (net.Conn, error) {
++	conn, err := o.dialer.DialContext(ctx, "tcp", o.addr)
++	if err != nil {
++		return nil, fmt.Errorf("%s connect error: %w", o.addr, err)
++	}
++	tlsConn := tls.Client(conn, o.tlsConfig)
++	if err := tlsConn.HandshakeContext(ctx); err != nil {
++		conn.Close()
++		return nil, fmt.Errorf("%s tls handshake error: %w", o.addr, err)
++	}
++	return tlsConn, nil
++}
++
++func (o *Oppa) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Conn, err error) {
++	if metadata.NetWork == C.UDP {
++		return nil, errors.New("oppa: UDP is delivered via ListenPacketContext")
++	}
++
++	destination := M.ParseSocksaddrHostPort(metadata.Host, metadata.DstPort)
++	conn, err := o.dialTLS(ctx)
++	if err != nil {
++		return nil, err
++	}
++	header, err := oppa.BuildStreamHeader(o.option.Password, destination)
++	if err != nil {
++		conn.Close()
++		return nil, err
++	}
++	if _, err = conn.Write(header); err != nil {
++		conn.Close()
++		return nil, fmt.Errorf("oppa: write header error: %w", err)
++	}
++	return NewConn(conn, o), nil
++}
++
++func (o *Oppa) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (_ C.PacketConn, err error) {
++	if !o.option.UDP {
++		return nil, errors.New("oppa: UDP disabled")
++	}
++	if err = o.ResolveUDP(ctx, metadata); err != nil {
++		return nil, err
++	}
++	conn, err := o.dialTLS(ctx)
++	if err != nil {
++		return nil, err
++	}
++	header, err := oppa.BuildSessionHeader(o.option.Password, oppa.CommandUDP)
++	if err != nil {
++		conn.Close()
++		return nil, err
++	}
++	if _, err = conn.Write(header); err != nil {
++		conn.Close()
++		return nil, fmt.Errorf("oppa: write udp header error: %w", err)
++	}
++	return NewPacketConn(oppa.NewPacketConn(conn), o), nil
++}
++
++func (o *Oppa) ProxyInfo() C.ProxyInfo {
++	info := o.Base.ProxyInfo()
++	info.DialerProxy = o.option.DialerProxy
++	return info
++}
++
++func NewOppa(option OppaOption) (*Oppa, error) {
++	if len(option.Password) == 0 || len(option.Password) > oppa.MaxPasswordLength {
++		return nil, fmt.Errorf("oppa: password length must be between 1 and %d bytes", oppa.MaxPasswordLength)
++	}
++	if option.Server == "" || option.Port < 1 || option.Port > 65535 {
++		return nil, errors.New("oppa: missing valid server/port")
++	}
++
++	serverName := option.ServerName
++	if serverName == "" {
++		serverName = option.Server
++	}
++
++	tlsConfig := &tls.Config{
++		ServerName:         serverName,
++		InsecureSkipVerify: option.SkipCertVerify,
++		NextProtos:         option.ALPN,
++		MinVersion:         tls.VersionTLS12,
++	}
++
++	var pin []byte
++	if option.PinSHA256 != "" {
++		var err error
++		if pin, err = oppa.DecodePinHash(option.PinSHA256); err != nil {
++			return nil, err
++		}
++	}
++
++	switch {
++	case pin != nil:
++		// Certificate pinning: verify the chained hash only (implies skipping
++		// the standard verification path, like the reference client).
++		tlsConfig.InsecureSkipVerify = true
++		tlsConfig.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
++			if !bytes.Equal(pin, oppa.CertChainHash(rawCerts)) {
++				return errors.New("oppa: peer certificate hash mismatch")
++			}
++			return nil
++		}
++	case !option.SkipCertVerify && isIPName(serverName):
++		// RFC 6066: an IP address cannot be used as SNI. Subscription links
++		// sometimes ship sni=<relay IP>; the resulting Let's Encrypt
++		// certificates only carry DNS SANs and strict verification always
++		// fails. Fall back to CA-chain-only verification (chain to a trusted
++		// root + time validity), skipping hostname matching.
++		tlsConfig.InsecureSkipVerify = true
++		tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
++			return verifyChainOnly(&state)
++		}
++	}
++
++	if option.ClientFingerprint != "" {
++		var err error
++		tlsConfig, err = ca.GetTLSConfig(ca.Option{
++			TLSConfig:   tlsConfig,
++			Fingerprint: option.ClientFingerprint,
++			Certificate: option.Certificate,
++			PrivateKey:  option.PrivateKey,
++		})
++		if err != nil {
++			return nil, err
++		}
++	}
++
++	outbound := &Oppa{
++		Base: NewBase(BaseOption{
++			Name:         option.Name,
++			Addr:         net.JoinHostPort(option.Server, strconv.Itoa(option.Port)),
++			Type:         C.Oppa,
++			ProviderName: option.ProviderName,
++			UDP:          option.UDP,
++			TFO:          option.TFO,
++			MPTCP:        option.MPTCP,
++			Interface:    option.Interface,
++			RoutingMark:  option.RoutingMark,
++			Prefer:       option.IPVersion,
++		}),
++		option:    &option,
++		tlsConfig: tlsConfig,
++	}
++	outbound.dialer = option.NewDialer(outbound.DialOptions())
++	return outbound, nil
++}
++
++func isIPName(name string) bool {
++	_, err := netip.ParseAddr(name)
++	return err == nil
++}
++
++func verifyChainOnly(state *tls.ConnectionState) error {
++	if len(state.PeerCertificates) == 0 {
++		return errors.New("oppa: peer presented no certificate")
++	}
++	verifyOptions := x509.VerifyOptions{
++		Intermediates: x509.NewCertPool(),
++		CurrentTime:   time.Now(),
++	}
++	for _, cert := range state.PeerCertificates[1:] {
++		verifyOptions.Intermediates.AddCert(cert)
++	}
++	_, err := state.PeerCertificates[0].Verify(verifyOptions)
++	return err
++}
+diff --git a/adapter/outbound/oppa_test.go b/adapter/outbound/oppa_test.go
+new file mode 100644
+index 00000000..549f084d
+--- /dev/null
++++ b/adapter/outbound/oppa_test.go
+@@ -0,0 +1,68 @@
++package outbound
++
++import (
++	"testing"
++
++	C "github.com/metacubex/mihomo/constant"
++)
++
++func TestOppaOptionValidation(t *testing.T) {
++	if _, err := NewOppa(OppaOption{Name: "bad", Server: "127.0.0.1", Port: 443}); err == nil {
++		t.Fatal("empty password accepted")
++	}
++	if _, err := NewOppa(OppaOption{Name: "bad", Server: "", Port: 443, Password: "pw"}); err == nil {
++		t.Fatal("missing server accepted")
++	}
++	if _, err := NewOppa(OppaOption{Name: "bad", Server: "127.0.0.1", Port: 0, Password: "pw"}); err == nil {
++		t.Fatal("invalid port accepted")
++	}
++}
++
++func TestOppaBaseWiring(t *testing.T) {
++	proxy, err := NewOppa(OppaOption{
++		Name:     "oppa-test",
++		Server:   "127.0.0.1",
++		Port:     8443,
++		Password: "secretpw",
++		UDP:      true,
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if proxy.Addr() != "127.0.0.1:8443" {
++		t.Fatalf("addr=%s", proxy.Addr())
++	}
++	if proxy.Type() != C.Oppa || !proxy.SupportUDP() {
++		t.Fatalf("type=%v udp=%v", proxy.Type(), proxy.SupportUDP())
++	}
++}
++
++func TestOppaRejectsInvalidPin(t *testing.T) {
++	_, err := NewOppa(OppaOption{
++		Name:      "pin",
++		Server:    "127.0.0.1",
++		Port:      8443,
++		Password:  "pw",
++		PinSHA256: "zzz-not-a-sha256-pin",
++	})
++	if err == nil {
++		t.Fatal("invalid pin accepted")
++	}
++}
++
++func TestOppaAcceptsPreConnectCompat(t *testing.T) {
++	proxy, err := NewOppa(OppaOption{
++		Name:       "compat",
++		Server:     "example.com",
++		Port:       443,
++		Password:   "pw",
++		ServerName: "example.com",
++		PreConnect: 8,
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if proxy.Type() != C.Oppa {
++		t.Fatalf("type=%v", proxy.Type())
++	}
++}
+diff --git a/adapter/parser.go b/adapter/parser.go
+index cf68d7b9..ed43b7f4 100644
+--- a/adapter/parser.go
++++ b/adapter/parser.go
+@@ -83,6 +83,13 @@ func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error)
+ 			break
+ 		}
+ 		proxy, err = outbound.NewXHTTP(*xhttpOption)
++	case "oppa":
++		oppaOption := &outbound.OppaOption{BasicOption: basicOption}
++		err = decoder.Decode(mapping, oppaOption)
++		if err != nil {
++			break
++		}
++		proxy, err = outbound.NewOppa(*oppaOption)
+ 	case "snell":
+ 		snellOption := &outbound.SnellOption{BasicOption: basicOption}
+ 		err = decoder.Decode(mapping, snellOption)
+diff --git a/constant/adapters.go b/constant/adapters.go
+index 548ff7cc..31e4e6c7 100644
+--- a/constant/adapters.go
++++ b/constant/adapters.go
+@@ -57,6 +57,7 @@ const (
+ 	GostRelay
+ 	X365
+ 	XHTTP
++	Oppa
+ )
+ 
+ const (
+@@ -249,6 +250,8 @@ func (at AdapterType) String() string {
+ 		return "X365"
+ 	case XHTTP:
+ 		return "XHTTP"
++	case Oppa:
++		return "Oppa"
+ 	case Relay:
+ 		return "Relay"
+ 	case Selector:
+diff --git a/transport/oppa/oppa.go b/transport/oppa/oppa.go
+new file mode 100644
+index 00000000..e8b6086a
+--- /dev/null
++++ b/transport/oppa/oppa.go
+@@ -0,0 +1,233 @@
++// Package oppa implements the "oppa" private protocol found in NekoBoxYF
++// (libcore/protocol/oppa, YF self-developed). It is a bare-Trojan-style
++// tunnel over standard Go TLS:
++//
++// TCP:  TLS -> [password][0x01][SOCKS address] -> raw bidirectional stream
++// UDP:  TLS -> [password][0x02], then each datagram is framed as
++//
++//	[2-byte BE length][src address (always 0.0.0.0)][dst address][payload]
++//
++// There is no session multiplexing, no padding and no keepalive on the wire;
++// every TCP connection and every UDP session performs its own TLS handshake.
++package oppa
++
++import (
++	"bytes"
++	"crypto/sha256"
++	"encoding/base64"
++	"encoding/binary"
++	"encoding/hex"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"net/netip"
++	"sync"
++	"time"
++
++	M "github.com/metacubex/sing/common/metadata"
++)
++
++const (
++	// CommandTCP opens a raw stream relay for a single destination.
++	CommandTCP byte = 0x01
++	// CommandUDP switches the session into the datagram framing mode.
++	CommandUDP byte = 0x02
++
++	// MaxPasswordLength is the protocol limit for the cleartext password.
++	MaxPasswordLength = 4096
++)
++
++// AppendAddress appends a SOCKS-style address (type byte + addr + 2-byte BE
++// port) to buffer. Domain (0x03), IPv4 (0x01) and IPv6 (0x04) are supported,
++// mirroring the reference implementation exactly.
++func AppendAddress(buffer []byte, address M.Socksaddr) ([]byte, error) {
++	if address.IsFqdn() {
++		domain := []byte(address.Fqdn)
++		if len(domain) == 0 || len(domain) > 255 {
++			return nil, errors.New("oppa: invalid domain length")
++		}
++		buffer = append(buffer, 0x03, byte(len(domain)))
++		buffer = append(buffer, domain...)
++	} else if address.Addr.Is4() {
++		buffer = append(buffer, 0x01)
++		ip := address.Addr.As4()
++		buffer = append(buffer, ip[:]...)
++	} else if address.Addr.Is6() {
++		buffer = append(buffer, 0x04)
++		ip := address.Addr.As16()
++		buffer = append(buffer, ip[:]...)
++	} else {
++		return nil, errors.New("oppa: invalid address")
++	}
++	return binary.BigEndian.AppendUint16(buffer, address.Port), nil
++}
++
++// ParseAddress reads a SOCKS-style address from reader.
++func ParseAddress(reader io.Reader) (M.Socksaddr, error) {
++	var kind [1]byte
++	if _, err := io.ReadFull(reader, kind[:]); err != nil {
++		return M.Socksaddr{}, err
++	}
++	switch kind[0] {
++	case 0x01:
++		var raw [6]byte
++		if _, err := io.ReadFull(reader, raw[:]); err != nil {
++			return M.Socksaddr{}, err
++		}
++		addr, ok := netip.AddrFromSlice(raw[:4])
++		if !ok {
++			return M.Socksaddr{}, errors.New("oppa: invalid IPv4 address")
++		}
++		return M.Socksaddr{Addr: addr, Port: binary.BigEndian.Uint16(raw[4:])}, nil
++	case 0x03:
++		var size [1]byte
++		if _, err := io.ReadFull(reader, size[:]); err != nil {
++			return M.Socksaddr{}, err
++		}
++		raw := make([]byte, int(size[0])+2)
++		if _, err := io.ReadFull(reader, raw); err != nil {
++			return M.Socksaddr{}, err
++		}
++		return M.Socksaddr{Fqdn: string(raw[:len(raw)-2]), Port: binary.BigEndian.Uint16(raw[len(raw)-2:])}, nil
++	case 0x04:
++		var raw [18]byte
++		if _, err := io.ReadFull(reader, raw[:]); err != nil {
++			return M.Socksaddr{}, err
++		}
++		addr, ok := netip.AddrFromSlice(raw[:16])
++		if !ok {
++			return M.Socksaddr{}, errors.New("oppa: invalid IPv6 address")
++		}
++		return M.Socksaddr{Addr: addr, Port: binary.BigEndian.Uint16(raw[16:])}, nil
++	default:
++		return M.Socksaddr{}, fmt.Errorf("oppa: unsupported address type %d", kind[0])
++	}
++}
++
++// BuildSessionHeader returns the session prefix: password bytes followed by
++// the command byte. Nothing else — the protocol carries no magic or version.
++func BuildSessionHeader(password string, command byte) ([]byte, error) {
++	passwordLength := len([]byte(password))
++	if passwordLength == 0 || passwordLength > MaxPasswordLength {
++		return nil, fmt.Errorf("oppa: password length must be between 1 and %d bytes", MaxPasswordLength)
++	}
++	return append(append([]byte(nil), []byte(password)...), command), nil
++}
++
++// BuildStreamHeader returns the full TCP session header:
++// [password][0x01][destination address].
++func BuildStreamHeader(password string, destination M.Socksaddr) ([]byte, error) {
++	header, err := BuildSessionHeader(password, CommandTCP)
++	if err != nil {
++		return nil, err
++	}
++	return AppendAddress(header, destination)
++}
++
++// PacketConn adapts a TLS stream (already authenticated by the UDP session
++// header) to net.PacketConn using the oppa UDP framing. The reference client
++// pins the source address to 0.0.0.0 on every outgoing frame.
++type PacketConn struct {
++	net.Conn
++	readMu  sync.Mutex
++	writeMu sync.Mutex
++}
++
++func NewPacketConn(conn net.Conn) *PacketConn {
++	return &PacketConn{Conn: conn}
++}
++
++func (c *PacketConn) ReadFrom(buffer []byte) (int, net.Addr, error) {
++	c.readMu.Lock()
++	defer c.readMu.Unlock()
++	var sizeBytes [2]byte
++	if _, err := io.ReadFull(c.Conn, sizeBytes[:]); err != nil {
++		return 0, nil, err
++	}
++	size := int(binary.BigEndian.Uint16(sizeBytes[:]))
++	if size < 4 || size > 65535 {
++		return 0, nil, fmt.Errorf("oppa: invalid UDP frame length %d", size)
++	}
++	frame := make([]byte, size)
++	if _, err := io.ReadFull(c.Conn, frame); err != nil {
++		return 0, nil, err
++	}
++	reader := bytes.NewReader(frame)
++	if _, err := ParseAddress(reader); err != nil {
++		return 0, nil, err
++	}
++	destination, err := ParseAddress(reader)
++	if err != nil {
++		return 0, nil, err
++	}
++	if reader.Len() > len(buffer) {
++		return 0, nil, io.ErrShortBuffer
++	}
++	n, _ := reader.Read(buffer)
++	return n, destination.UDPAddr(), nil
++}
++
++func (c *PacketConn) WriteTo(payload []byte, address net.Addr) (int, error) {
++	c.writeMu.Lock()
++	defer c.writeMu.Unlock()
++	destination := M.SocksaddrFromNet(address).Unwrap()
++	body, err := AppendAddress(nil, M.Socksaddr{Addr: netip.IPv4Unspecified()})
++	if err != nil {
++		return 0, err
++	}
++	body, err = AppendAddress(body, destination)
++	if err != nil {
++		return 0, err
++	}
++	body = append(body, payload...)
++	if len(body) > 65535 {
++		return 0, errors.New("oppa: UDP payload too large")
++	}
++	frame := binary.BigEndian.AppendUint16(nil, uint16(len(body)))
++	frame = append(frame, body...)
++	if _, err = c.Conn.Write(frame); err != nil {
++		return 0, err
++	}
++	return len(payload), nil
++}
++
++func (c *PacketConn) LocalAddr() net.Addr           { return c.Conn.LocalAddr() }
++func (c *PacketConn) SetDeadline(t time.Time) error { return c.Conn.SetDeadline(t) }
++func (c *PacketConn) SetReadDeadline(t time.Time) error {
++	return c.Conn.SetReadDeadline(t)
++}
++func (c *PacketConn) SetWriteDeadline(t time.Time) error {
++	return c.Conn.SetWriteDeadline(t)
++}
++
++// DecodePinHash accepts a certificate pin as colon-stripped hex or
++// raw/standard/padded URL-safe base64 (SHA-256, 32 bytes).
++func DecodePinHash(raw string) ([]byte, error) {
++	clean := bytes.ReplaceAll([]byte(raw), []byte(":"), nil)
++	if decoded, err := hex.DecodeString(string(clean)); err == nil && len(decoded) == sha256.Size {
++		return decoded, nil
++	}
++	for _, encoding := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding, base64.StdEncoding} {
++		if decoded, err := encoding.DecodeString(raw); err == nil && len(decoded) == sha256.Size {
++			return decoded, nil
++		}
++	}
++	return nil, errors.New("oppa: invalid SHA-256 pin")
++}
++
++// CertChainHash computes the chained certificate pin used by the reference
++// implementation: chain = sha256(cert0); chain = sha256(chain + sha256(certN))...
++func CertChainHash(rawCerts [][]byte) []byte {
++	var chain []byte
++	for _, cert := range rawCerts {
++		digest := sha256.Sum256(cert)
++		if chain == nil {
++			chain = digest[:]
++		} else {
++			next := sha256.Sum256(append(chain, digest[:]...))
++			chain = next[:]
++		}
++	}
++	return chain
++}
+diff --git a/transport/oppa/oppa_test.go b/transport/oppa/oppa_test.go
+new file mode 100644
+index 00000000..944e813c
+--- /dev/null
++++ b/transport/oppa/oppa_test.go
+@@ -0,0 +1,136 @@
++package oppa
++
++import (
++	"bytes"
++	"encoding/base64"
++	"encoding/binary"
++	"encoding/hex"
++	"net"
++	"testing"
++
++	M "github.com/metacubex/sing/common/metadata"
++)
++
++func TestStreamHeader(t *testing.T) {
++	header, err := BuildStreamHeader("secret", M.ParseSocksaddr("example.com:443"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	want := append([]byte("secret"), 0x01, 0x03, 11)
++	want = append(want, []byte("example.com")...)
++	want = binary.BigEndian.AppendUint16(want, 443)
++	if !bytes.Equal(header, want) {
++		t.Fatalf("header = %x, want %x", header, want)
++	}
++
++	reader := bytes.NewReader(header[len("secret")+1:]) // skip password + command byte
++	addr, err := ParseAddress(reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if addr.Fqdn != "example.com" || addr.Port != 443 {
++		t.Fatalf("parsed = %v", addr)
++	}
++}
++
++func TestAddressIPv4IPv6RoundTrip(t *testing.T) {
++	for _, target := range []string{"192.0.2.1:80", "[2001:db8::1]:8080", "a.example:53"} {
++		addr := M.ParseSocksaddr(target)
++		buf, err := AppendAddress(nil, addr)
++		if err != nil {
++			t.Fatal(err)
++		}
++		parsed, err := ParseAddress(bytes.NewReader(buf))
++		if err != nil {
++			t.Fatal(err)
++		}
++		if parsed.String() != addr.String() {
++			t.Fatalf("round trip %s -> %s", addr, parsed)
++		}
++	}
++}
++
++func TestSessionHeaderValidation(t *testing.T) {
++	if _, err := BuildSessionHeader("", CommandTCP); err == nil {
++		t.Fatal("empty password accepted")
++	}
++	long := make([]byte, MaxPasswordLength+1)
++	if _, err := BuildSessionHeader(string(long), CommandTCP); err == nil {
++		t.Fatal("oversized password accepted")
++	}
++	header, err := BuildSessionHeader("pw", CommandUDP)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !bytes.Equal(header, []byte{'p', 'w', 0x02}) {
++		t.Fatalf("udp header = %x", header)
++	}
++}
++
++func TestUDPFrameRoundTrip(t *testing.T) {
++	client, server := net.Pipe()
++	defer client.Close()
++	defer server.Close()
++
++	payload := []byte("hello udp")
++	destination := &net.UDPAddr{IP: net.IPv4(8, 8, 4, 4), Port: 53}
++
++	go func() {
++		c := NewPacketConn(client)
++		if _, err := c.WriteTo(payload, destination); err != nil {
++			t.Errorf("write: %v", err)
++		}
++	}()
++
++	s := NewPacketConn(server)
++	buf := make([]byte, 1500)
++	n, from, err := s.ReadFrom(buf)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if string(buf[:n]) != string(payload) {
++		t.Fatalf("payload = %q", buf[:n])
++	}
++	if from.String() != destination.String() {
++		t.Fatalf("from = %v", from)
++	}
++}
++
++func TestDecodePinHash(t *testing.T) {
++	// sha256("test") in three encodings must all decode to the same bytes.
++	const hexPin = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
++	raw := fromHex(hexPin)
++	b64Raw := base64.RawURLEncoding.EncodeToString(raw)
++	colonated := "9f:86:d0:81:88:4c:7d:65:9a:2f:ea:a0:c5:5a:d0:15:a3:bf:4f:1b:2b:0b:82:2c:d1:5d:6c:15:b0:f0:0a:08"
++	for _, pin := range []string{hexPin, b64Raw, colonated} {
++		decoded, err := DecodePinHash(pin)
++		if err != nil {
++			t.Fatalf("decode %q: %v", pin, err)
++		}
++		if !bytes.Equal(decoded, raw) {
++			t.Fatalf("pin %q decoded to different bytes", pin)
++		}
++	}
++	if _, err := DecodePinHash("!!not-a-pin!!"); err == nil {
++		t.Fatal("invalid pin accepted")
++	}
++}
++
++func TestCertChainHash(t *testing.T) {
++	single := CertChainHash([][]byte{[]byte("cert0")})
++	if len(single) != 32 {
++		t.Fatalf("len = %d", len(single))
++	}
++	if !bytes.Equal(single, CertChainHash([][]byte{[]byte("cert0")})) {
++		t.Fatal("not deterministic")
++	}
++	chain := CertChainHash([][]byte{[]byte("a"), []byte("b")})
++	if bytes.Equal(chain, single) {
++		t.Fatal("chain ignores extra certs")
++	}
++}
++
++func fromHex(s string) []byte {
++	out, _ := hex.DecodeString(s)
++	return out
++}
+-- 
+2.47.3
+

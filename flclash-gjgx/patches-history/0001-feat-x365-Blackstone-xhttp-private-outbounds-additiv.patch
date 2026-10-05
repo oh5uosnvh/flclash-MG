@@ -1,0 +1,1777 @@
+From 8c0b51879bf14b8838b9b33d1cdc56c3a6099d34 Mon Sep 17 00:00:00 2001
+From: dev <dev@local>
+Date: Mon, 31 Aug 2026 07:20:39 +0800
+Subject: [PATCH 1/6] feat: x365 + Blackstone xhttp private outbounds
+ (additive)
+
+- transport/x365: X365 private handshake (VLESS-derived, port-then-address)
+- transport/blackstonexhttp: xstream AES-128-CTR (sess+token auth, MAGIC scan,
+  never-replaceable reader/writer)
+- adapter/outbound: x365.go, xhttp_private.go (+tests)
+- parser.go/constant/adapters.go: type registration (x365, xhttp)
+---
+ adapter/outbound/x365.go               | 480 +++++++++++++++++++++++++
+ adapter/outbound/xhttp_private.go      | 242 +++++++++++++
+ adapter/outbound/xhttp_private_test.go |  63 ++++
+ adapter/parser.go                      |  14 +
+ constant/adapters.go                   |   6 +
+ transport/blackstonexhttp/conn.go      | 354 ++++++++++++++++++
+ transport/blackstonexhttp/conn_test.go | 164 +++++++++
+ transport/x365/conn.go                 | 294 +++++++++++++++
+ transport/x365/conn_test.go            |  56 +++
+ 9 files changed, 1673 insertions(+)
+ create mode 100644 adapter/outbound/x365.go
+ create mode 100644 adapter/outbound/xhttp_private.go
+ create mode 100644 adapter/outbound/xhttp_private_test.go
+ create mode 100644 transport/blackstonexhttp/conn.go
+ create mode 100644 transport/blackstonexhttp/conn_test.go
+ create mode 100644 transport/x365/conn.go
+ create mode 100644 transport/x365/conn_test.go
+
+diff --git a/adapter/outbound/x365.go b/adapter/outbound/x365.go
+new file mode 100644
+index 00000000..c066bd3d
+--- /dev/null
++++ b/adapter/outbound/x365.go
+@@ -0,0 +1,480 @@
++package outbound
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"net"
++	"strconv"
++	"time"
++
++	"github.com/metacubex/mihomo/common/convert"
++	N "github.com/metacubex/mihomo/common/net"
++	"github.com/metacubex/mihomo/component/ca"
++	"github.com/metacubex/mihomo/component/ech"
++	tlsC "github.com/metacubex/mihomo/component/tls"
++	C "github.com/metacubex/mihomo/constant"
++	"github.com/metacubex/mihomo/transport/gun"
++	tuicCommon "github.com/metacubex/mihomo/transport/tuic/common"
++	"github.com/metacubex/mihomo/transport/vmess"
++	"github.com/metacubex/mihomo/transport/x365"
++	"github.com/metacubex/mihomo/transport/xhttp"
++
++	mihomoHttp "github.com/metacubex/http"
++	"github.com/metacubex/quic-go"
++	M "github.com/metacubex/sing/common/metadata"
++	"github.com/metacubex/tls"
++)
++
++// X365 is a private VLESS-derived protocol used by 饿饭/365VPN. Its wire header
++// is "X365"+ver+cmd+uuid+addr and it is carried over the same transports as
++// VLESS (typically xhttp stream-one + REALITY + uTLS). We reuse VLESS's transport
++// plumbing verbatim and only swap the inner handshake client.
++type X365 struct {
++	*Base
++	client *x365.Client
++	option *X365Option
++
++	// for gun mux
++	gunClient *gun.Client
++	// for xhttp
++	xhttpClient *xhttp.Client
++
++	realityConfig *tlsC.RealityConfig
++	echConfig     *ech.Config
++}
++
++type X365Option struct {
++	BasicOption
++	Name              string            `proxy:"name"`
++	Server            string            `proxy:"server"`
++	Port              int               `proxy:"port"`
++	UUID              string            `proxy:"uuid"`
++	TLS               bool              `proxy:"tls,omitempty"`
++	ALPN              []string          `proxy:"alpn,omitempty"`
++	UDP               bool              `proxy:"udp,omitempty"`
++	Network           string            `proxy:"network,omitempty"`
++	ECHOpts           ECHOptions        `proxy:"ech-opts,omitempty"`
++	RealityOpts       RealityOptions    `proxy:"reality-opts,omitempty"`
++	HTTPOpts          HTTPOptions       `proxy:"http-opts,omitempty"`
++	HTTP2Opts         HTTP2Options      `proxy:"h2-opts,omitempty"`
++	GrpcOpts          GrpcOptions       `proxy:"grpc-opts,omitempty"`
++	WSOpts            WSOptions         `proxy:"ws-opts,omitempty"`
++	XHTTPOpts         XHTTPOptions      `proxy:"xhttp-opts,omitempty"`
++	WSHeaders         map[string]string `proxy:"ws-headers,omitempty"`
++	SkipCertVerify    bool              `proxy:"skip-cert-verify,omitempty"`
++	Fingerprint       string            `proxy:"fingerprint,omitempty"`
++	Certificate       string            `proxy:"certificate,omitempty"`
++	PrivateKey        string            `proxy:"private-key,omitempty"`
++	ServerName        string            `proxy:"servername,omitempty"`
++	ClientFingerprint string            `proxy:"client-fingerprint,omitempty"`
++}
++
++func (v *X365) StreamConnContext(ctx context.Context, c net.Conn, metadata *C.Metadata) (_ net.Conn, err error) {
++	switch v.option.Network {
++	case "ws":
++		host, port, _ := net.SplitHostPort(v.addr)
++		wsOpts := &vmess.WebsocketConfig{
++			Host:                     host,
++			Port:                     port,
++			Path:                     v.option.WSOpts.Path,
++			MaxEarlyData:             v.option.WSOpts.MaxEarlyData,
++			EarlyDataHeaderName:      v.option.WSOpts.EarlyDataHeaderName,
++			V2rayHttpUpgrade:         v.option.WSOpts.V2rayHttpUpgrade,
++			V2rayHttpUpgradeFastOpen: v.option.WSOpts.V2rayHttpUpgradeFastOpen,
++			ClientFingerprint:        v.option.ClientFingerprint,
++			ECHConfig:                v.echConfig,
++			Headers:                  mihomoHttp.Header{},
++		}
++
++		if len(v.option.WSOpts.Headers) != 0 {
++			for key, value := range v.option.WSOpts.Headers {
++				wsOpts.Headers.Add(key, value)
++			}
++		}
++		if v.option.TLS {
++			wsOpts.TLS = true
++			wsOpts.TLSConfig, err = ca.GetTLSConfig(ca.Option{
++				TLSConfig: &tls.Config{
++					ServerName:         host,
++					InsecureSkipVerify: v.option.SkipCertVerify,
++					NextProtos:         []string{"http/1.1"},
++				},
++				Fingerprint: v.option.Fingerprint,
++				Certificate: v.option.Certificate,
++				PrivateKey:  v.option.PrivateKey,
++			})
++			if err != nil {
++				return nil, err
++			}
++
++			if v.option.ServerName != "" {
++				wsOpts.TLSConfig.ServerName = v.option.ServerName
++			} else if host := wsOpts.Headers.Get("Host"); host != "" {
++				wsOpts.TLSConfig.ServerName = host
++			}
++		} else {
++			if host := wsOpts.Headers.Get("Host"); host == "" {
++				wsOpts.Headers.Set("Host", convert.RandHost())
++				convert.SetUserAgent(wsOpts.Headers)
++			}
++		}
++		c, err = vmess.StreamWebsocketConn(ctx, c, wsOpts)
++	case "http":
++		c, err = v.streamTLSConn(ctx, c, false)
++		if err != nil {
++			return nil, err
++		}
++
++		host, _, _ := net.SplitHostPort(v.addr)
++		httpOpts := &vmess.HTTPConfig{
++			Host:    host,
++			Method:  v.option.HTTPOpts.Method,
++			Path:    v.option.HTTPOpts.Path,
++			Headers: v.option.HTTPOpts.Headers,
++		}
++
++		c = vmess.StreamHTTPConn(c, httpOpts)
++	case "h2":
++		c, err = v.streamTLSConn(ctx, c, true)
++		if err != nil {
++			return nil, err
++		}
++
++		h2Opts := &vmess.H2Config{
++			Hosts: v.option.HTTP2Opts.Host,
++			Path:  v.option.HTTP2Opts.Path,
++		}
++
++		c, err = vmess.StreamH2Conn(ctx, c, h2Opts)
++	case "grpc":
++		break // already handle in dialContext
++	case "xhttp":
++		break // already handle in dialContext
++	default:
++		// default tcp network
++		c, err = v.streamTLSConn(ctx, c, false)
++	}
++
++	if err != nil {
++		return nil, err
++	}
++
++	return v.streamConnContext(ctx, c, metadata)
++}
++
++func (v *X365) streamConnContext(ctx context.Context, c net.Conn, metadata *C.Metadata) (conn net.Conn, err error) {
++	if ctx.Done() != nil {
++		done := N.SetupContextForConn(ctx, c)
++		defer done(&err)
++	}
++	destination := M.ParseSocksaddrHostPort(metadata.String(), metadata.DstPort)
++	conn = v.client.StreamConn(c, destination)
++	return
++}
++
++func (v *X365) streamTLSConn(ctx context.Context, conn net.Conn, isH2 bool) (net.Conn, error) {
++	if v.option.TLS {
++		host, _, _ := net.SplitHostPort(v.addr)
++
++		tlsOpts := vmess.TLSConfig{
++			Host:              host,
++			SkipCertVerify:    v.option.SkipCertVerify,
++			FingerPrint:       v.option.Fingerprint,
++			Certificate:       v.option.Certificate,
++			PrivateKey:        v.option.PrivateKey,
++			ClientFingerprint: v.option.ClientFingerprint,
++			ECH:               v.echConfig,
++			Reality:           v.realityConfig,
++			NextProtos:        v.option.ALPN,
++		}
++
++		if isH2 {
++			tlsOpts.NextProtos = []string{"h2"}
++		}
++
++		if v.option.ServerName != "" {
++			tlsOpts.Host = v.option.ServerName
++		}
++
++		return vmess.StreamTLSConn(ctx, conn, &tlsOpts)
++	}
++
++	return conn, nil
++}
++
++func (v *X365) dialContext(ctx context.Context) (c net.Conn, err error) {
++	switch v.option.Network {
++	case "grpc": // gun transport
++		return v.gunClient.Dial()
++	case "xhttp":
++		return v.xhttpClient.Dial(ctx)
++	default:
++	}
++	return v.dialer.DialContext(ctx, "tcp", v.addr)
++}
++
++// DialContext implements C.ProxyAdapter
++func (v *X365) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Conn, err error) {
++	c, err := v.dialContext(ctx)
++	if err != nil {
++		return nil, fmt.Errorf("%s connect error: %s", v.addr, err.Error())
++	}
++	defer func(c net.Conn) {
++		safeConnClose(c, err)
++	}(c)
++
++	c, err = v.StreamConnContext(ctx, c, metadata)
++	if err != nil {
++		return nil, fmt.Errorf("%s connect error: %s", v.addr, err.Error())
++	}
++	return NewConn(c, v), err
++}
++
++// ListenPacketContext implements C.ProxyAdapter
++func (v *X365) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (_ C.PacketConn, err error) {
++	if err = v.ResolveUDP(ctx, metadata); err != nil {
++		return nil, err
++	}
++
++	c, err := v.dialContext(ctx)
++	if err != nil {
++		return nil, fmt.Errorf("%s connect error: %s", v.addr, err.Error())
++	}
++	defer func(c net.Conn) {
++		safeConnClose(c, err)
++	}(c)
++
++	if v.option.Network == "grpc" || v.option.Network == "xhttp" {
++		// already handled in dialContext
++	} else {
++		c, err = v.streamTLSConn(ctx, c, false)
++		if err != nil {
++			return nil, fmt.Errorf("%s connect error: %s", v.addr, err.Error())
++		}
++	}
++
++	destination := M.ParseSocksaddrHostPort(metadata.String(), metadata.DstPort)
++	pc := v.client.PacketConn(c, destination)
++	return NewPacketConn(N.NewThreadSafePacketConn(pc), v), nil
++}
++
++// SupportUOT implements C.ProxyAdapter
++func (v *X365) SupportUOT() bool {
++	return true
++}
++
++// ProxyInfo implements C.ProxyAdapter
++func (v *X365) ProxyInfo() C.ProxyInfo {
++	info := v.Base.ProxyInfo()
++	info.DialerProxy = v.option.DialerProxy
++	return info
++}
++
++// Close implements C.ProxyAdapter
++func (v *X365) Close() error {
++	var errs []error
++	if v.gunClient != nil {
++		if err := v.gunClient.Close(); err != nil {
++			errs = append(errs, err)
++		}
++	}
++	if v.xhttpClient != nil {
++		if err := v.xhttpClient.Close(); err != nil {
++			errs = append(errs, err)
++		}
++	}
++	return errors.Join(errs...)
++}
++
++func NewX365(option X365Option) (*X365, error) {
++	client, err := x365.NewClient(option.UUID)
++	if err != nil {
++		return nil, err
++	}
++
++	v := &X365{
++		Base: NewBase(BaseOption{
++			Name:         option.Name,
++			Addr:         net.JoinHostPort(option.Server, strconv.Itoa(option.Port)),
++			Type:         C.X365,
++			ProviderName: option.ProviderName,
++			UDP:          option.UDP,
++			TFO:          option.TFO,
++			MPTCP:        option.MPTCP,
++			Interface:    option.Interface,
++			RoutingMark:  option.RoutingMark,
++			Prefer:       option.IPVersion,
++		}),
++		client: client,
++		option: &option,
++	}
++	v.dialer = option.NewDialer(v.DialOptions())
++
++	v.realityConfig, err = v.option.RealityOpts.Parse()
++	if err != nil {
++		return nil, err
++	}
++
++	v.echConfig, err = v.option.ECHOpts.Parse()
++	if err != nil {
++		return nil, err
++	}
++
++	switch option.Network {
++	case "h2":
++		if len(option.HTTP2Opts.Host) == 0 {
++			option.HTTP2Opts.Host = append(option.HTTP2Opts.Host, "www.example.com")
++		}
++	case "grpc":
++		dialFn := func(ctx context.Context, network, addr string) (net.Conn, error) {
++			c, err := v.dialer.DialContext(ctx, "tcp", v.addr)
++			if err != nil {
++				return nil, fmt.Errorf("%s connect error: %s", v.addr, err.Error())
++			}
++			return c, nil
++		}
++
++		gunConfig := &gun.Config{
++			ServiceName:  option.GrpcOpts.GrpcServiceName,
++			UserAgent:    option.GrpcOpts.GrpcUserAgent,
++			Host:         option.ServerName,
++			PingInterval: option.GrpcOpts.PingInterval,
++		}
++		if option.ServerName == "" {
++			gunConfig.Host = v.addr
++		}
++		var tlsConfig *vmess.TLSConfig
++		if option.TLS {
++			tlsConfig = &vmess.TLSConfig{
++				Host:              option.ServerName,
++				SkipCertVerify:    option.SkipCertVerify,
++				FingerPrint:       option.Fingerprint,
++				Certificate:       option.Certificate,
++				PrivateKey:        option.PrivateKey,
++				ClientFingerprint: option.ClientFingerprint,
++				NextProtos:        []string{"h2"},
++				ECH:               v.echConfig,
++				Reality:           v.realityConfig,
++			}
++			if option.ServerName == "" {
++				host, _, _ := net.SplitHostPort(v.addr)
++				tlsConfig.Host = host
++			}
++		}
++
++		v.gunClient = gun.NewClient(
++			func() *gun.Transport {
++				return gun.NewTransport(dialFn, tlsConfig, gunConfig)
++			},
++			option.GrpcOpts.MaxConnections,
++			option.GrpcOpts.MinStreams,
++			option.GrpcOpts.MaxStreams,
++		)
++	case "xhttp":
++		requestHost := v.option.XHTTPOpts.Host
++		if requestHost == "" {
++			if v.option.ServerName != "" {
++				requestHost = v.option.ServerName
++			} else {
++				requestHost = v.option.Server
++			}
++		}
++
++		var hKeepAlivePeriod time.Duration
++
++		var reuseCfg *xhttp.ReuseConfig
++		if option.XHTTPOpts.ReuseSettings != nil {
++			reuseCfg = &xhttp.ReuseConfig{
++				MaxConcurrency:   option.XHTTPOpts.ReuseSettings.MaxConcurrency,
++				MaxConnections:   option.XHTTPOpts.ReuseSettings.MaxConnections,
++				CMaxReuseTimes:   option.XHTTPOpts.ReuseSettings.CMaxReuseTimes,
++				HMaxRequestTimes: option.XHTTPOpts.ReuseSettings.HMaxRequestTimes,
++				HMaxReusableSecs: option.XHTTPOpts.ReuseSettings.HMaxReusableSecs,
++			}
++			hKeepAlivePeriod = time.Duration(option.XHTTPOpts.ReuseSettings.HKeepAlivePeriod) * time.Second
++		}
++
++		cfg := &xhttp.Config{
++			Host:                 requestHost,
++			Path:                 v.option.XHTTPOpts.Path,
++			Mode:                 v.option.XHTTPOpts.Mode,
++			Headers:              v.option.XHTTPOpts.Headers,
++			NoGRPCHeader:         v.option.XHTTPOpts.NoGRPCHeader,
++			XPaddingBytes:        v.option.XHTTPOpts.XPaddingBytes,
++			XPaddingObfsMode:     v.option.XHTTPOpts.XPaddingObfsMode,
++			XPaddingKey:          v.option.XHTTPOpts.XPaddingKey,
++			XPaddingHeader:       v.option.XHTTPOpts.XPaddingHeader,
++			XPaddingPlacement:    v.option.XHTTPOpts.XPaddingPlacement,
++			XPaddingMethod:       v.option.XHTTPOpts.XPaddingMethod,
++			UplinkHTTPMethod:     v.option.XHTTPOpts.UplinkHTTPMethod,
++			SessionPlacement:     v.option.XHTTPOpts.SessionPlacement,
++			SessionKey:           v.option.XHTTPOpts.SessionKey,
++			SeqPlacement:         v.option.XHTTPOpts.SeqPlacement,
++			SeqKey:               v.option.XHTTPOpts.SeqKey,
++			UplinkDataPlacement:  v.option.XHTTPOpts.UplinkDataPlacement,
++			UplinkDataKey:        v.option.XHTTPOpts.UplinkDataKey,
++			UplinkChunkSize:      v.option.XHTTPOpts.UplinkChunkSize,
++			ScMaxEachPostBytes:   v.option.XHTTPOpts.ScMaxEachPostBytes,
++			ScMinPostsIntervalMs: v.option.XHTTPOpts.ScMinPostsIntervalMs,
++			ReuseConfig:          reuseCfg,
++		}
++
++		makeTransport := func() mihomoHttp.RoundTripper {
++			return xhttp.NewTransport(
++				func(ctx context.Context) (net.Conn, error) {
++					return v.dialer.DialContext(ctx, "tcp", v.addr)
++				},
++				func(ctx context.Context, raw net.Conn, isH2 bool) (net.Conn, error) {
++					return v.streamTLSConn(ctx, raw, isH2)
++				},
++				func(ctx context.Context, cfg *quic.Config) (*quic.Conn, error) {
++					host, _, _ := net.SplitHostPort(v.addr)
++					tlsOpts := &vmess.TLSConfig{
++						Host:              host,
++						SkipCertVerify:    v.option.SkipCertVerify,
++						FingerPrint:       v.option.Fingerprint,
++						Certificate:       v.option.Certificate,
++						PrivateKey:        v.option.PrivateKey,
++						ClientFingerprint: v.option.ClientFingerprint,
++						ECH:               v.echConfig,
++						Reality:           v.realityConfig,
++						NextProtos:        []string{"h3"},
++					}
++					if v.option.ServerName != "" {
++						tlsOpts.Host = v.option.ServerName
++					}
++					if !v.option.TLS {
++						return nil, errors.New("xhttp HTTP/3 requires TLS")
++					}
++					if v.realityConfig != nil {
++						return nil, errors.New("xhttp HTTP/3 does not support reality")
++					}
++					tlsConfig, err := tlsOpts.ToStdConfig()
++					if err != nil {
++						return nil, err
++					}
++
++					err = v.echConfig.ClientHandle(ctx, tlsConfig)
++					if err != nil {
++						return nil, err
++					}
++					_, quicConn, err := tuicCommon.DialQuic(ctx, v.addr, v.DialOptions(), v.dialer, tlsConfig, cfg, true)
++					if err != nil {
++						return nil, err
++					}
++					return quicConn, nil
++				},
++				v.option.ALPN,
++				hKeepAlivePeriod,
++			)
++		}
++
++		v.xhttpClient, err = xhttp.NewClient(cfg, makeTransport, nil, v.realityConfig != nil)
++		if err != nil {
++			return nil, err
++		}
++	}
++
++	return v, nil
++}
+diff --git a/adapter/outbound/xhttp_private.go b/adapter/outbound/xhttp_private.go
+new file mode 100644
+index 00000000..51b502e4
+--- /dev/null
++++ b/adapter/outbound/xhttp_private.go
+@@ -0,0 +1,242 @@
++package outbound
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"net"
++	"strconv"
++	"strings"
++
++	N "github.com/metacubex/mihomo/common/net"
++	C "github.com/metacubex/mihomo/constant"
++	blackstonexhttp "github.com/metacubex/mihomo/transport/blackstonexhttp"
++
++	M "github.com/metacubex/sing/common/metadata"
++	"github.com/metacubex/sing/common/uot"
++
++	"github.com/metacubex/mihomo/log"
++)
++
++// XHTTP is Blackstone VPN's private Clash proxy type "xhttp". The fields named
++// tls/network/xhttp-opts in official configurations are accepted by the parser
++// but intentionally ignored: packet captures prove that the gateway wire is
++// bare TCP with the blackstonexhttp framing.
++type XHTTP struct {
++	*Base
++	client *blackstonexhttp.Client
++	option *XHTTPOption
++}
++
++type XHTTPFakeNetOption struct {
++	TCP string `proxy:"tcp,omitempty"`
++	UDP string `proxy:"udp,omitempty"`
++}
++
++type XHTTPOption struct {
++	BasicOption
++	Name     string `proxy:"name"`
++	Server   string `proxy:"server"`
++	Port     int    `proxy:"port"`
++	Password string `proxy:"password,omitempty"`
++	Cipher   string `proxy:"cipher,omitempty"`
++
++	// Official decrypted YAML stores the authenticated gateway in the final
++	// "-host-port" suffix of name while server/port identify a rotating landing.
++	// Converted configs may instead set gateway or gateway-server/gateway-port.
++	Gateway       string `proxy:"gateway,omitempty"`
++	GatewayServer string `proxy:"gateway-server,omitempty"`
++	GatewayPort   int    `proxy:"gateway-port,omitempty"`
++
++	FakeNet    XHTTPFakeNetOption `proxy:"fake-net,omitempty"`
++	FakeNetTCP string             `proxy:"fake-net-tcp,omitempty"`
++	Sess       string             `proxy:"sess,omitempty"`
++	Auth       string             `proxy:"auth,omitempty"`
++	PaddingLen string             `proxy:"padding-len,omitempty"`
++
++	UDP               bool `proxy:"udp,omitempty"`
++	UDPOverTCP        bool `proxy:"udp-over-tcp,omitempty"`
++	UDPOverTCPVersion int  `proxy:"udp-over-tcp-version,omitempty"`
++
++	// Decoy/compatibility fields retained so native Blackstone Clash YAML can be
++	// consumed without conversion. They are not used on the verified wire.
++	Network           string       `proxy:"network,omitempty"`
++	TLS               bool         `proxy:"tls,omitempty"`
++	ServerName        string       `proxy:"servername,omitempty"`
++	ClientFingerprint string       `proxy:"client-fingerprint,omitempty"`
++	XHTTPOpts         XHTTPOptions `proxy:"xhttp-opts,omitempty"`
++}
++
++func splitHostPort(value string) (string, int, error) {
++	value = strings.TrimSpace(value)
++	if value == "" {
++		return "", 0, errors.New("empty address")
++	}
++	host, portText, err := net.SplitHostPort(value)
++	if err != nil {
++		// Common Clash configs omit brackets only for plain host/IPv4; accept the
++		// final colon form while preserving bracketed IPv6 via SplitHostPort.
++		at := strings.LastIndexByte(value, ':')
++		if at <= 0 || at == len(value)-1 {
++			return "", 0, err
++		}
++		host, portText = value[:at], value[at+1:]
++	}
++	port, err := strconv.Atoi(portText)
++	if err != nil || port < 1 || port > 65535 {
++		return "", 0, fmt.Errorf("invalid port %q", portText)
++	}
++	return strings.Trim(host, "[]"), port, nil
++}
++
++func gatewayFromOfficialName(name string) (string, int, bool) {
++	lastDash := strings.LastIndexByte(name, '-')
++	if lastDash <= 0 || lastDash == len(name)-1 {
++		return "", 0, false
++	}
++	previousDash := strings.LastIndexByte(name[:lastDash], '-')
++	if previousDash < 0 || previousDash+1 >= lastDash {
++		return "", 0, false
++	}
++	host := name[previousDash+1 : lastDash]
++	// Avoid treating an ordinary label ending "-foo-123" as an endpoint.
++	if !strings.ContainsAny(host, ".:") && net.ParseIP(host) == nil {
++		return "", 0, false
++	}
++	port, err := strconv.Atoi(name[lastDash+1:])
++	if err != nil || port < 1 || port > 65535 {
++		return "", 0, false
++	}
++	return host, port, true
++}
++
++func resolveXHTTPGateway(option XHTTPOption) (string, int, error) {
++	if option.GatewayServer != "" || option.GatewayPort != 0 {
++		if option.GatewayServer == "" || option.GatewayPort < 1 || option.GatewayPort > 65535 {
++			return "", 0, errors.New("xhttp: gateway-server and valid gateway-port must be set together")
++		}
++		return option.GatewayServer, option.GatewayPort, nil
++	}
++	if option.Gateway != "" {
++		host, port, err := splitHostPort(option.Gateway)
++		if err != nil {
++			return "", 0, fmt.Errorf("xhttp: invalid gateway: %w", err)
++		}
++		return host, port, nil
++	}
++	if host, port, ok := gatewayFromOfficialName(option.Name); ok {
++		return host, port, nil
++	}
++	if option.Server == "" || option.Port < 1 || option.Port > 65535 {
++		return "", 0, errors.New("xhttp: missing valid server/port")
++	}
++	return option.Server, option.Port, nil
++}
++
++func (x *XHTTP) dialStream(ctx context.Context, destination M.Socksaddr) (net.Conn, error) {
++	base, err := x.dialer.DialContext(ctx, "tcp", x.addr)
++	if err != nil {
++		log.Debugln("[xhttp] dial gateway %s failed (dst=%v): %v", x.addr, destination, err)
++		return nil, fmt.Errorf("%s connect error: %w", x.addr, err)
++	}
++	return x.client.StreamConn(base, destination), nil
++}
++
++func (x *XHTTP) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Conn, err error) {
++	if metadata.NetWork == C.UDP {
++		if !x.option.UDPOverTCP {
++			return nil, errors.New("xhttp: UDP requires udp-over-tcp")
++		}
++		version := uint8(x.option.UDPOverTCPVersion)
++		if version == 0 {
++			version = uot.Version
++		}
++		stream, dialErr := x.dialStream(ctx, uot.RequestDestination(version))
++		if dialErr != nil {
++			return nil, dialErr
++		}
++		destination := M.ParseSocksaddrHostPort(metadata.String(), metadata.DstPort)
++		request := uot.Request{Destination: destination}
++		if version == uot.LegacyVersion {
++			return NewConn(uot.NewConn(stream, request), x), nil
++		}
++		return NewConn(uot.NewLazyConn(stream, request), x), nil
++	}
++
++	destination := M.ParseSocksaddrHostPort(metadata.String(), metadata.DstPort)
++	stream, err := x.dialStream(ctx, destination)
++	if err != nil {
++		return nil, err
++	}
++	return NewConn(stream, x), nil
++}
++
++func (x *XHTTP) ListenPacketContext(ctx context.Context, metadata *C.Metadata) (_ C.PacketConn, err error) {
++	if !x.option.UDPOverTCP {
++		return nil, errors.New("xhttp: UDP requires udp-over-tcp")
++	}
++	if err = x.ResolveUDP(ctx, metadata); err != nil {
++		return nil, err
++	}
++	version := uint8(x.option.UDPOverTCPVersion)
++	if version == 0 {
++		version = uot.Version
++	}
++	stream, err := x.dialStream(ctx, uot.RequestDestination(version))
++	if err != nil {
++		return nil, err
++	}
++	destination := M.SocksaddrFromNet(metadata.UDPAddr())
++	request := uot.Request{Destination: destination}
++	if version == uot.LegacyVersion {
++		return NewPacketConn(N.NewThreadSafePacketConn(uot.NewConn(stream, request)), x), nil
++	}
++	return NewPacketConn(N.NewThreadSafePacketConn(uot.NewLazyConn(stream, request)), x), nil
++}
++
++func (x *XHTTP) SupportUOT() bool { return x.option.UDPOverTCP }
++
++func (x *XHTTP) ProxyInfo() C.ProxyInfo {
++	info := x.Base.ProxyInfo()
++	info.DialerProxy = x.option.DialerProxy
++	return info
++}
++
++func NewXHTTP(option XHTTPOption) (*XHTTP, error) {
++	if option.Cipher != "" && option.Cipher != "aes-128-ctr" {
++		return nil, fmt.Errorf("xhttp: unsupported cipher %q", option.Cipher)
++	}
++	gatewayHost, gatewayPort, err := resolveXHTTPGateway(option)
++	if err != nil {
++		return nil, err
++	}
++	session := option.Sess
++	if session == "" {
++		session = option.FakeNetTCP
++	}
++	if session == "" {
++		session = option.FakeNet.TCP
++	}
++	client, err := blackstonexhttp.NewClient(option.Password, session, option.Auth)
++	if err != nil {
++		return nil, err
++	}
++	outbound := &XHTTP{
++		Base: NewBase(BaseOption{
++			Name:         option.Name,
++			Addr:         net.JoinHostPort(gatewayHost, strconv.Itoa(gatewayPort)),
++			Type:         C.XHTTP,
++			ProviderName: option.ProviderName,
++			UDP:          option.UDP && option.UDPOverTCP,
++			TFO:          option.TFO,
++			MPTCP:        option.MPTCP,
++			Interface:    option.Interface,
++			RoutingMark:  option.RoutingMark,
++			Prefer:       option.IPVersion,
++		}),
++		client: client,
++		option: &option,
++	}
++	outbound.dialer = option.NewDialer(outbound.DialOptions())
++	return outbound, nil
++}
+diff --git a/adapter/outbound/xhttp_private_test.go b/adapter/outbound/xhttp_private_test.go
+new file mode 100644
+index 00000000..d915deb2
+--- /dev/null
++++ b/adapter/outbound/xhttp_private_test.go
+@@ -0,0 +1,63 @@
++package outbound
++
++import (
++	"testing"
++
++	C "github.com/metacubex/mihomo/constant"
++)
++
++const xhttpTestSession = "b15a77a56828e84af09ffb35d88f4acd24b18ff0d4780ef645ba2507c8362174e11249f36932af25954b49e368c9658520db9f4f5b2e14d704de46f11e14efd371981dad"
++const xhttpTestPassword = "177fd09cb1d8211b9649f0216d97d7d3:3160d3d78f78b8c9c36bd2e42ce8bf1561d1f35f66bda8ccfd38383173c8951cba6e08ee3dfbd70ca919518e5e008a2e8fea"
++
++func TestXHTTPOfficialNameGateway(t *testing.T) {
++	proxy, err := NewXHTTP(XHTTPOption{
++		Name:       "新加坡#N区#244-af45.iotstacker.com-20244",
++		Server:     "101.116.156.114",
++		Port:       40081,
++		Password:   xhttpTestPassword,
++		Cipher:     "aes-128-ctr",
++		FakeNet:    XHTTPFakeNetOption{TCP: xhttpTestSession},
++		UDP:        true,
++		UDPOverTCP: true,
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if proxy.Addr() != "af45.iotstacker.com:20244" {
++		t.Fatalf("gateway=%s", proxy.Addr())
++	}
++	if proxy.Type() != C.XHTTP || !proxy.SupportUDP() || !proxy.SupportUOT() {
++		t.Fatalf("type=%v udp=%v uot=%v", proxy.Type(), proxy.SupportUDP(), proxy.SupportUOT())
++	}
++}
++
++func TestXHTTPExplicitGatewayPrecedence(t *testing.T) {
++	proxy, err := NewXHTTP(XHTTPOption{
++		Name:     "plain label",
++		Server:   "192.0.2.10",
++		Port:     443,
++		Gateway:  "[2001:db8::1]:8443",
++		Password: xhttpTestPassword,
++		Sess:     xhttpTestSession,
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if proxy.Addr() != "[2001:db8::1]:8443" {
++		t.Fatalf("gateway=%s", proxy.Addr())
++	}
++}
++
++func TestXHTTPRejectsUnsupportedCipher(t *testing.T) {
++	_, err := NewXHTTP(XHTTPOption{
++		Name:     "bad",
++		Server:   "127.0.0.1",
++		Port:     443,
++		Cipher:   "aes-256-gcm",
++		Password: xhttpTestPassword,
++		Sess:     xhttpTestSession,
++	})
++	if err == nil {
++		t.Fatal("unsupported cipher accepted")
++	}
++}
+diff --git a/adapter/parser.go b/adapter/parser.go
+index 68bccdbf..cf68d7b9 100644
+--- a/adapter/parser.go
++++ b/adapter/parser.go
+@@ -69,6 +69,20 @@ func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error)
+ 			break
+ 		}
+ 		proxy, err = outbound.NewVless(*vlessOption)
++	case "x365":
++		x365Option := &outbound.X365Option{BasicOption: basicOption}
++		err = decoder.Decode(mapping, x365Option)
++		if err != nil {
++			break
++		}
++		proxy, err = outbound.NewX365(*x365Option)
++	case "xhttp":
++		xhttpOption := &outbound.XHTTPOption{BasicOption: basicOption}
++		err = decoder.Decode(mapping, xhttpOption)
++		if err != nil {
++			break
++		}
++		proxy, err = outbound.NewXHTTP(*xhttpOption)
+ 	case "snell":
+ 		snellOption := &outbound.SnellOption{BasicOption: basicOption}
+ 		err = decoder.Decode(mapping, snellOption)
+diff --git a/constant/adapters.go b/constant/adapters.go
+index ffb1f2a7..548ff7cc 100644
+--- a/constant/adapters.go
++++ b/constant/adapters.go
+@@ -55,6 +55,8 @@ const (
+ 	ZeroTier
+ 	EasyTier
+ 	GostRelay
++	X365
++	XHTTP
+ )
+ 
+ const (
+@@ -243,6 +245,10 @@ func (at AdapterType) String() string {
+ 		return "EasyTier"
+ 	case GostRelay:
+ 		return "GostRelay"
++	case X365:
++		return "X365"
++	case XHTTP:
++		return "XHTTP"
+ 	case Relay:
+ 		return "Relay"
+ 	case Selector:
+diff --git a/transport/blackstonexhttp/conn.go b/transport/blackstonexhttp/conn.go
+new file mode 100644
+index 00000000..d269c09c
+--- /dev/null
++++ b/transport/blackstonexhttp/conn.go
+@@ -0,0 +1,354 @@
++package blackstonexhttp
++
++// Package blackstonexhttp implements the private wire protocol used by
++// Blackstone VPN's Clash proxy type "xhttp". Despite its name and decoy
++// tls/xhttp fields, the verified wire is bare TCP with a camouflage/auth
++// prefix followed by an AES-128-CTR stream.
++
++import (
++	"bytes"
++	"crypto/aes"
++	"crypto/cipher"
++	"crypto/md5"
++	"crypto/rand"
++	"encoding/hex"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"strings"
++	"sync"
++
++	"github.com/metacubex/mihomo/log"
++	M "github.com/metacubex/sing/common/metadata"
++)
++
++const (
++	IVSize            = 16
++	KeySize           = 16
++	SessionSize       = 68
++	RandomPrefixSize  = 60
++	MagicOffset       = SessionSize + RandomPrefixSize
++	maxResponseHeader = 64 * 1024
++	DefaultKey1       = "177fd09cb1d8211b9649f0216d97d7d3"
++)
++
++var Magic = []byte{
++	0x62, 0xd7, 0x70, 0x75, 0x10, 0x60, 0x53, 0xa2,
++	0xee, 0x4f, 0xaf, 0x95, 0x89, 0xf9, 0xa2, 0x06,
++}
++
++type Client struct {
++	key     [KeySize]byte
++	session [SessionSize]byte
++	token   []byte
++}
++
++func kdfMD5(secret []byte, keyLen int) []byte {
++	var out, previous []byte
++	for len(out) < keyLen {
++		h := md5.New()
++		_, _ = h.Write(previous)
++		_, _ = h.Write(secret)
++		previous = h.Sum(nil)
++		out = append(out, previous...)
++	}
++	return out[:keyLen]
++}
++
++func decodeHexField(name, value string) ([]byte, error) {
++	value = strings.TrimSpace(value)
++	if value == "" {
++		return nil, fmt.Errorf("xhttp: missing %s", name)
++	}
++	decoded, err := hex.DecodeString(value)
++	if err != nil {
++		return nil, fmt.Errorf("xhttp: invalid %s hex: %w", name, err)
++	}
++	return decoded, nil
++}
++
++// ParsePassword returns the ASCII key1 and, when present, the token embedded in
++// password's key2. key2 is [one-byte token length][token].
++func ParsePassword(password string) (string, []byte, error) {
++	key1 := DefaultKey1
++	var token []byte
++	if password == "" {
++		return key1, nil, nil
++	}
++	parts := strings.SplitN(password, ":", 2)
++	if parts[0] != "" {
++		key1 = parts[0]
++	}
++	if len(parts) == 2 && parts[1] != "" {
++		key2, err := decodeHexField("password key2", parts[1])
++		if err != nil {
++			return "", nil, err
++		}
++		if len(key2) >= 2 && int(key2[0]) == len(key2)-1 {
++			token = append([]byte(nil), key2[1:]...)
++		} else {
++			return "", nil, fmt.Errorf("xhttp: key2 length prefix=%d, payload=%d", key2[0], len(key2)-1)
++		}
++	}
++	if key1 == "" {
++		return "", nil, errors.New("xhttp: empty key1")
++	}
++	return key1, token, nil
++}
++
++// NewClient validates all server-issued authentication material. authHex takes
++// precedence over the token embedded in password.
++func NewClient(password, sessionHex, authHex string) (*Client, error) {
++	key1, passwordToken, err := ParsePassword(password)
++	if err != nil {
++		return nil, err
++	}
++	session, err := decodeHexField("session/fake-net.tcp", sessionHex)
++	if err != nil {
++		return nil, err
++	}
++	if len(session) != SessionSize {
++		return nil, fmt.Errorf("xhttp: session must be %d bytes, got %d", SessionSize, len(session))
++	}
++	token := passwordToken
++	if strings.TrimSpace(authHex) != "" {
++		token, err = decodeHexField("auth", authHex)
++		if err != nil {
++			return nil, err
++		}
++	}
++	if len(token) == 0 || len(token) > 255 {
++		return nil, fmt.Errorf("xhttp: auth token length must be 1..255, got %d", len(token))
++	}
++	client := &Client{token: append([]byte(nil), token...)}
++	copy(client.session[:], session)
++	copy(client.key[:], kdfMD5([]byte(key1), KeySize))
++	return client, nil
++}
++
++func (c *Client) StreamConn(conn net.Conn, destination M.Socksaddr) net.Conn {
++	return &Conn{Conn: conn, client: c, destination: destination}
++}
++
++type Conn struct {
++	net.Conn
++	client      *Client
++	destination M.Socksaddr
++
++	writeMu      sync.Mutex
++	writeStarted bool
++	writeStream  cipher.Stream
++
++	readMu      sync.Mutex
++	readStarted bool
++	readStream  cipher.Stream
++	readBuffer  []byte
++	pending     []byte
++}
++
++func newCTR(key, iv []byte) (cipher.Stream, error) {
++	block, err := aes.NewCipher(key)
++	if err != nil {
++		return nil, err
++	}
++	if len(iv) != aes.BlockSize {
++		return nil, fmt.Errorf("xhttp: invalid IV length %d", len(iv))
++	}
++	return cipher.NewCTR(block, iv), nil
++}
++
++func randomBytes(n int) ([]byte, error) {
++	value := make([]byte, n)
++	_, err := io.ReadFull(rand.Reader, value)
++	return value, err
++}
++
++func writeFull(writer io.Writer, value []byte) error {
++	for len(value) > 0 {
++		n, err := writer.Write(value)
++		if n > 0 {
++			value = value[n:]
++		}
++		if err != nil {
++			return err
++		}
++		if n == 0 {
++			return io.ErrShortWrite
++		}
++	}
++	return nil
++}
++
++func (c *Conn) prefix(iv []byte) ([]byte, error) {
++	randomPrefix, err := randomBytes(RandomPrefixSize)
++	if err != nil {
++		return nil, err
++	}
++	out := make([]byte, 0, MagicOffset+len(Magic)+1+len(c.client.token)+1+IVSize)
++	out = append(out, c.client.session[:]...)
++	out = append(out, randomPrefix...)
++	out = append(out, Magic...)
++	out = append(out, byte(len(c.client.token)))
++	out = append(out, c.client.token...)
++	out = append(out, byte(IVSize))
++	out = append(out, iv...)
++	return out, nil
++}
++
++func (c *Conn) initialWrite(payload []byte) error {
++	iv, err := randomBytes(IVSize)
++	if err != nil {
++		return err
++	}
++	stream, err := newCTR(c.client.key[:], iv)
++	if err != nil {
++		return err
++	}
++	prefix, err := c.prefix(iv)
++	if err != nil {
++		return err
++	}
++	var plain bytes.Buffer
++	if err = M.SocksaddrSerializer.WriteAddrPort(&plain, c.destination); err != nil {
++		return err
++	}
++	_, _ = plain.Write(payload)
++	ciphertext := make([]byte, plain.Len())
++	stream.XORKeyStream(ciphertext, plain.Bytes())
++	packet := append(prefix, ciphertext...)
++	if err = writeFull(c.Conn, packet); err != nil {
++		log.Warnln("[xhttp] handshake write error dst=%v: %v", c.destination, err)
++		return err
++	}
++	c.writeStream = stream
++	c.writeStarted = true
++	log.Debugln("[xhttp] handshake sent dst=%v prefix=%dB payload=%dB", c.destination, len(prefix), plain.Len())
++	return nil
++}
++
++func (c *Conn) Write(payload []byte) (int, error) {
++	c.writeMu.Lock()
++	defer c.writeMu.Unlock()
++	if !c.writeStarted {
++		if err := c.initialWrite(payload); err != nil {
++			return 0, err
++		}
++		return len(payload), nil
++	}
++	ciphertext := make([]byte, len(payload))
++	c.writeStream.XORKeyStream(ciphertext, payload)
++	if err := writeFull(c.Conn, ciphertext); err != nil {
++		return 0, err
++	}
++	return len(payload), nil
++}
++
++func (c *Conn) parseResponseHeader() ([]byte, bool, error) {
++	magicAt := bytes.Index(c.readBuffer, Magic)
++	if magicAt < 0 {
++		if len(c.readBuffer) > maxResponseHeader {
++			log.Warnln("[xhttp] response magic not found in %dB (dst=%v), first bytes: % x", len(c.readBuffer), c.destination, c.readBuffer[:min(32, len(c.readBuffer))])
++			return nil, false, errors.New("xhttp: response magic not found within 64KiB")
++		}
++		return nil, false, nil
++	}
++	cursor := magicAt + len(Magic)
++	if cursor >= len(c.readBuffer) {
++		return nil, false, nil
++	}
++	tokenLength := int(c.readBuffer[cursor])
++	cursor++
++	if cursor+tokenLength >= len(c.readBuffer) {
++		return nil, false, nil
++	}
++	cursor += tokenLength
++	ivLength := int(c.readBuffer[cursor])
++	cursor++
++	if ivLength != IVSize {
++		return nil, false, fmt.Errorf("xhttp: response IV length=%d, want %d", ivLength, IVSize)
++	}
++	if cursor+ivLength > len(c.readBuffer) {
++		return nil, false, nil
++	}
++	stream, err := newCTR(c.client.key[:], c.readBuffer[cursor:cursor+ivLength])
++	if err != nil {
++		return nil, false, err
++	}
++	cursor += ivLength
++	leftover := append([]byte(nil), c.readBuffer[cursor:]...)
++	c.readBuffer = nil
++	c.readStream = stream
++	c.readStarted = true
++	log.Debugln("[xhttp] response header parsed dst=%v magicAt=%d tokLen=%d leftover=%dB", c.destination, magicAt, tokenLength, len(leftover))
++	return leftover, true, nil
++}
++
++func (c *Conn) Read(payload []byte) (int, error) {
++	if len(payload) == 0 {
++		return 0, nil
++	}
++	c.readMu.Lock()
++	defer c.readMu.Unlock()
++	if len(c.pending) > 0 {
++		n := copy(payload, c.pending)
++		c.pending = c.pending[n:]
++		return n, nil
++	}
++	for !c.readStarted {
++		temporary := make([]byte, 32*1024)
++		n, err := c.Conn.Read(temporary)
++		if n > 0 {
++			c.readBuffer = append(c.readBuffer, temporary[:n]...)
++			leftover, ready, parseErr := c.parseResponseHeader()
++			if parseErr != nil {
++				log.Warnln("[xhttp] header parse error dst=%v: %v", c.destination, parseErr)
++				return 0, parseErr
++			}
++			if ready {
++				if len(leftover) > 0 {
++					plain := make([]byte, len(leftover))
++					c.readStream.XORKeyStream(plain, leftover)
++					copied := copy(payload, plain)
++					c.pending = append(c.pending, plain[copied:]...)
++					return copied, nil
++				}
++				break
++			}
++		}
++		if err != nil {
++			log.Debugln("[xhttp] read (header phase) dst=%v n=%d err=%v", c.destination, n, err)
++			return 0, err
++		}
++	}
++	n, err := c.Conn.Read(payload)
++	if n > 0 {
++		c.readStream.XORKeyStream(payload[:n], payload[:n])
++	}
++	if err != nil && !errors.Is(err, io.EOF) {
++		log.Debugln("[xhttp] read (stream phase) dst=%v n=%d err=%v", c.destination, n, err)
++	}
++	return n, err
++}
++
++func min(a, b int) int {
++	if a < b {
++		return a
++	}
++	return b
++}
++
++func (c *Conn) NeedHandshake() bool { return !c.writeStarted }
++
++// AES-CTR is stateful for the entire connection. The reader/writer must NEVER
++// be unwrapped to the underlying TCP connection after the framing handshake;
++// doing so bypasses encryption/decryption for later TLS/MTProto flights.
++func (c *Conn) ReaderReplaceable() bool          { return false }
++func (c *Conn) WriterReplaceable() bool          { return false }
++func (c *Conn) Upstream() any                    { return c.Conn }
++func (c *Conn) FrontHeadroom() int               { return 0 }
++func (c *Conn) NeedAdditionalReadDeadline() bool { return false }
++
++func init() {
++	log.Debugln("[xhttp] blackstonexhttp transport loaded (diag build, noAdditionalReadDeadline)")
++}
+diff --git a/transport/blackstonexhttp/conn_test.go b/transport/blackstonexhttp/conn_test.go
+new file mode 100644
+index 00000000..0dab5d0d
+--- /dev/null
++++ b/transport/blackstonexhttp/conn_test.go
+@@ -0,0 +1,164 @@
++package blackstonexhttp
++
++import (
++	"bytes"
++	"crypto/aes"
++	"crypto/cipher"
++	"encoding/hex"
++	"io"
++	"net"
++	"strings"
++	"testing"
++
++	M "github.com/metacubex/sing/common/metadata"
++)
++
++const testSessionHex = "b15a77a56828e84af09ffb35d88f4acd24b18ff0d4780ef645ba2507c8362174e11249f36932af25954b49e368c9658520db9f4f5b2e14d704de46f11e14efd371981dad"
++const testTokenHex = "60d3d78f78b8c9c36bd2e42ce8bf1561d1f35f66bda8ccfd38383173c8951cba6e08ee3dfbd70ca919518e5e008a2e8fea"
++
++func TestKeyDerivationAndPasswordToken(t *testing.T) {
++	key2 := "31" + testTokenHex // 0x31 == 49-byte token
++	client, err := NewClient(DefaultKey1+":"+key2, testSessionHex, "")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if got := hex.EncodeToString(client.key[:]); got != "0a8583f039b887cad22ad535d06efc66" {
++		t.Fatalf("key=%s", got)
++	}
++	if got := hex.EncodeToString(client.token); got != testTokenHex {
++		t.Fatalf("token=%s", got)
++	}
++}
++
++func TestRejectInvalidAuthenticationMaterial(t *testing.T) {
++	cases := []struct{ password, session, auth string }{
++		{DefaultKey1, "00", testTokenHex},
++		{DefaultKey1, testSessionHex, "zz"},
++		{DefaultKey1 + ":30" + testTokenHex, testSessionHex, ""},
++		{DefaultKey1, testSessionHex, ""},
++	}
++	for i, testCase := range cases {
++		if _, err := NewClient(testCase.password, testCase.session, testCase.auth); err == nil {
++			t.Fatalf("case %d accepted", i)
++		}
++	}
++}
++
++func ctrForTest(t *testing.T, key, iv []byte) cipher.Stream {
++	t.Helper()
++	block, err := aes.NewCipher(key)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return cipher.NewCTR(block, iv)
++}
++
++func TestStreamRoundTripAndPrefixLayout(t *testing.T) {
++	client, err := NewClient(DefaultKey1, testSessionHex, testTokenHex)
++	if err != nil {
++		t.Fatal(err)
++	}
++	left, right := net.Pipe()
++	defer left.Close()
++	defer right.Close()
++	destination := M.ParseSocksaddrHostPort("example.com", 443)
++	wrapped := client.StreamConn(left, destination)
++	requestPayload := []byte("GET / HTTP/1.1\r\n\r\n")
++	responsePayload := []byte("HTTP/1.1 204 No Content\r\n\r\n")
++
++	serverDone := make(chan error, 1)
++	go func() {
++		addressLength := M.SocksaddrSerializer.AddrPortLen(destination)
++		headerLength := MagicOffset + len(Magic) + 1 + len(client.token) + 1 + IVSize
++		packet := make([]byte, headerLength+addressLength+len(requestPayload))
++		if _, readErr := io.ReadFull(right, packet); readErr != nil {
++			serverDone <- readErr
++			return
++		}
++		if !bytes.Equal(packet[:SessionSize], client.session[:]) {
++			serverDone <- io.ErrUnexpectedEOF
++			return
++		}
++		if !bytes.Equal(packet[MagicOffset:MagicOffset+len(Magic)], Magic) {
++			serverDone <- io.ErrUnexpectedEOF
++			return
++		}
++		cursor := MagicOffset + len(Magic)
++		if int(packet[cursor]) != len(client.token) {
++			serverDone <- io.ErrUnexpectedEOF
++			return
++		}
++		cursor++
++		if !bytes.Equal(packet[cursor:cursor+len(client.token)], client.token) {
++			serverDone <- io.ErrUnexpectedEOF
++			return
++		}
++		cursor += len(client.token)
++		if packet[cursor] != IVSize {
++			serverDone <- io.ErrUnexpectedEOF
++			return
++		}
++		cursor++
++		iv := packet[cursor : cursor+IVSize]
++		cursor += IVSize
++		plain := make([]byte, len(packet)-cursor)
++		ctrForTest(t, client.key[:], iv).XORKeyStream(plain, packet[cursor:])
++		var expected bytes.Buffer
++		if writeErr := M.SocksaddrSerializer.WriteAddrPort(&expected, destination); writeErr != nil {
++			serverDone <- writeErr
++			return
++		}
++		expected.Write(requestPayload)
++		if !bytes.Equal(plain, expected.Bytes()) {
++			serverDone <- io.ErrUnexpectedEOF
++			return
++		}
++
++		responseIV := bytes.Repeat([]byte{0x42}, IVSize)
++		responseCiphertext := make([]byte, len(responsePayload))
++		ctrForTest(t, client.key[:], responseIV).XORKeyStream(responseCiphertext, responsePayload)
++		response := append([]byte("server-camouflage"), Magic...)
++		response = append(response, byte(len(client.token)))
++		response = append(response, client.token...)
++		response = append(response, byte(IVSize))
++		response = append(response, responseIV...)
++		response = append(response, responseCiphertext...)
++		_, writeErr := right.Write(response)
++		serverDone <- writeErr
++	}()
++
++	if n, err := wrapped.Write(requestPayload); err != nil || n != len(requestPayload) {
++		t.Fatalf("Write n=%d err=%v", n, err)
++	}
++	response := make([]byte, len(responsePayload))
++	if _, err = io.ReadFull(wrapped, response); err != nil {
++		t.Fatal(err)
++	}
++	if !bytes.Equal(response, responsePayload) {
++		t.Fatalf("response=%q", response)
++	}
++	if err = <-serverDone; err != nil {
++		t.Fatal(err)
++	}
++}
++
++func TestCipherConnIsNeverReplaceable(t *testing.T) {
++	client, err := NewClient(
++		DefaultKey1+":"+"02aabb",
++		strings.Repeat("01", SessionSize),
++		"aabb",
++	)
++	if err != nil {
++		t.Fatal(err)
++	}
++	left, right := net.Pipe()
++	defer left.Close()
++	defer right.Close()
++	conn := client.StreamConn(left, M.ParseSocksaddrHostPort("example.com", 443)).(*Conn)
++	if conn.ReaderReplaceable() || conn.WriterReplaceable() {
++		t.Fatal("stateful AES-CTR connection must never expose its raw reader/writer")
++	}
++	if conn.NeedAdditionalReadDeadline() {
++		t.Fatal("additional read deadline must stay disabled")
++	}
++}
+diff --git a/transport/x365/conn.go b/transport/x365/conn.go
+new file mode 100644
+index 00000000..ca542ddd
+--- /dev/null
++++ b/transport/x365/conn.go
+@@ -0,0 +1,294 @@
++package x365
++
++import (
++	"encoding/binary"
++	"fmt"
++	"io"
++	"net"
++	"sync"
++
++	"github.com/metacubex/mihomo/common/buf"
++	N "github.com/metacubex/mihomo/common/net"
++
++	vmess "github.com/metacubex/sing-vmess"
++	"github.com/metacubex/sing/common"
++	M "github.com/metacubex/sing/common/metadata"
++
++	"github.com/gofrs/uuid/v5"
++)
++
++// x365 wire protocol (reverse-engineered from 饿饭/365VPN libgojni.so, function _ao/_ak):
++//
++// request header (client -> server):
++//   [0:4]   magic "X365"        (0x58 0x33 0x36 0x35)
++//   [4]     version 0x01
++//   [5]     command             (1=TCP 2=UDP)
++//   [6:22]  uuid 16 bytes
++//   [22:24] port  big-endian
++//   [24]    atyp                (0x01 IPv4 / 0x02 domain[len] / 0x03 IPv6)
++//   [25:]   address
++//   the port+atyp+addr trailer is exactly vmess.AddressSerializer (PortThenAddress).
++//
++// response header (server -> client): at least 5 bytes, first 4 must equal "X365".
++// after the handshake both directions carry the raw relayed stream.
++
++const (
++	Version    byte = 0x01
++	CommandTCP byte = 1
++	CommandUDP byte = 2
++)
++
++var magic = [4]byte{'X', '3', '6', '5'}
++
++// Client holds the parsed UUID key.
++type Client struct {
++	key [16]byte
++}
++
++func NewClient(userId string) (*Client, error) {
++	user, err := uuid.FromString(userId)
++	if err != nil {
++		user = uuid.NewV5(uuid.Nil, userId)
++	}
++	return &Client{key: user}, nil
++}
++
++// StreamConn wraps a transport conn with the x365 TCP handshake.
++func (c *Client) StreamConn(conn net.Conn, destination M.Socksaddr) net.Conn {
++	return newConn(conn, c.key, CommandTCP, destination)
++}
++
++// PacketConn wraps a transport conn with the x365 UDP handshake.
++func (c *Client) PacketConn(conn net.Conn, destination M.Socksaddr) *PacketConn {
++	return &PacketConn{Conn: conn, key: c.key, destination: destination}
++}
++
++func requestLen(destination M.Socksaddr) int {
++	// magic(4) + version(1) + command(1) + uuid(16) + addr trailer
++	return 4 + 1 + 1 + 16 + vmess.AddressSerializer.AddrPortLen(destination)
++}
++
++func encodeRequest(buffer *buf.Buffer, key [16]byte, command byte, destination M.Socksaddr) error {
++	common.Must(
++		common.Error(buffer.Write(magic[:])),
++		buffer.WriteByte(Version),
++		buffer.WriteByte(command),
++		common.Error(buffer.Write(key[:])),
++	)
++	return vmess.AddressSerializer.WriteAddrPort(buffer, destination)
++}
++
++// WriteRequest writes the x365 request header followed by an optional first payload.
++func WriteRequest(writer io.Writer, key [16]byte, command byte, destination M.Socksaddr, payload []byte) error {
++	buffer := buf.NewSize(requestLen(destination) + len(payload))
++	defer buffer.Release()
++	if err := encodeRequest(buffer, key, command, destination); err != nil {
++		return err
++	}
++	common.Must1(buffer.Write(payload))
++	return common.Error(writer.Write(buffer.Bytes()))
++}
++
++// ReadResponse reads and validates the 5-byte server response header.
++func ReadResponse(reader io.Reader) error {
++	var header [5]byte
++	if _, err := io.ReadFull(reader, header[:]); err != nil {
++		return err
++	}
++	if header[0] != magic[0] || header[1] != magic[1] || header[2] != magic[2] || header[3] != magic[3] {
++		return fmt.Errorf("x365: invalid response magic: %x", header[:4])
++	}
++	return nil
++}
++
++type Conn struct {
++	N.ExtendedConn
++	key            [16]byte
++	command        byte
++	destination    M.Socksaddr
++	requestWritten bool
++	responseRead   bool
++}
++
++func newConn(conn net.Conn, key [16]byte, command byte, destination M.Socksaddr) *Conn {
++	return &Conn{
++		ExtendedConn: N.NewExtendedConn(conn),
++		key:          key,
++		command:      command,
++		destination:  destination,
++	}
++}
++
++func (c *Conn) Read(b []byte) (int, error) {
++	if !c.responseRead {
++		if err := ReadResponse(c.ExtendedConn); err != nil {
++			return 0, err
++		}
++		c.responseRead = true
++	}
++	return c.ExtendedConn.Read(b)
++}
++
++func (c *Conn) ReadBuffer(buffer *buf.Buffer) error {
++	if !c.responseRead {
++		if err := ReadResponse(c.ExtendedConn); err != nil {
++			return err
++		}
++		c.responseRead = true
++	}
++	return c.ExtendedConn.ReadBuffer(buffer)
++}
++
++func (c *Conn) Write(b []byte) (int, error) {
++	if !c.requestWritten {
++		if err := WriteRequest(c.ExtendedConn, c.key, c.command, c.destination, b); err != nil {
++			return 0, err
++		}
++		c.requestWritten = true
++		return len(b), nil
++	}
++	return c.ExtendedConn.Write(b)
++}
++
++func (c *Conn) WriteBuffer(buffer *buf.Buffer) error {
++	if !c.requestWritten {
++		header := buf.With(buffer.ExtendHeader(requestLen(c.destination)))
++		if err := encodeRequest(header, c.key, c.command, c.destination); err != nil {
++			return err
++		}
++		c.requestWritten = true
++	}
++	return c.ExtendedConn.WriteBuffer(buffer)
++}
++
++func (c *Conn) FrontHeadroom() int {
++	if c.requestWritten {
++		return 0
++	}
++	return requestLen(c.destination)
++}
++
++func (c *Conn) ReaderReplaceable() bool { return c.responseRead }
++func (c *Conn) WriterReplaceable() bool { return c.requestWritten }
++func (c *Conn) NeedHandshake() bool     { return !c.requestWritten }
++func (c *Conn) Upstream() any           { return c.ExtendedConn }
++
++// PacketConn carries UDP payloads, each framed with a 2-byte big-endian length prefix.
++type PacketConn struct {
++	net.Conn
++	access         sync.Mutex
++	key            [16]byte
++	destination    M.Socksaddr
++	requestWritten bool
++	responseRead   bool
++}
++
++func (c *PacketConn) Read(b []byte) (int, error) {
++	if !c.responseRead {
++		if err := ReadResponse(c.Conn); err != nil {
++			return 0, err
++		}
++		c.responseRead = true
++	}
++	var length uint16
++	if err := binary.Read(c.Conn, binary.BigEndian, &length); err != nil {
++		return 0, err
++	}
++	if len(b) < int(length) {
++		return 0, io.ErrShortBuffer
++	}
++	return io.ReadFull(c.Conn, b[:length])
++}
++
++func (c *PacketConn) writeRequest(payload []byte) error {
++	buffer := buf.NewSize(requestLen(c.destination) + 2 + len(payload))
++	defer buffer.Release()
++	if err := encodeRequest(buffer, c.key, CommandUDP, c.destination); err != nil {
++		return err
++	}
++	if len(payload) > 0 {
++		common.Must(
++			binary.Write(buffer, binary.BigEndian, uint16(len(payload))),
++			common.Error(buffer.Write(payload)),
++		)
++	}
++	return common.Error(c.Conn.Write(buffer.Bytes()))
++}
++
++func (c *PacketConn) Write(b []byte) (int, error) {
++	if !c.requestWritten {
++		c.access.Lock()
++		if !c.requestWritten {
++			err := c.writeRequest(b)
++			c.requestWritten = true
++			c.access.Unlock()
++			if err != nil {
++				return 0, err
++			}
++			return len(b), nil
++		}
++		c.access.Unlock()
++	}
++	if err := binary.Write(c.Conn, binary.BigEndian, uint16(len(b))); err != nil {
++		return 0, err
++	}
++	return c.Conn.Write(b)
++}
++
++func (c *PacketConn) WritePacket(buffer *buf.Buffer, destination M.Socksaddr) error {
++	defer buffer.Release()
++	dataLen := buffer.Len()
++	binary.BigEndian.PutUint16(buffer.ExtendHeader(2), uint16(dataLen))
++	if !c.requestWritten {
++		c.access.Lock()
++		if !c.requestWritten {
++			header := buf.With(buffer.ExtendHeader(requestLen(c.destination)))
++			err := encodeRequest(header, c.key, CommandUDP, c.destination)
++			c.requestWritten = true
++			c.access.Unlock()
++			if err != nil {
++				return err
++			}
++			return common.Error(c.Conn.Write(buffer.Bytes()))
++		}
++		c.access.Unlock()
++	}
++	return common.Error(c.Conn.Write(buffer.Bytes()))
++}
++
++func (c *PacketConn) ReadPacket(buffer *buf.Buffer) (M.Socksaddr, error) {
++	if !c.responseRead {
++		if err := ReadResponse(c.Conn); err != nil {
++			return M.Socksaddr{}, err
++		}
++		c.responseRead = true
++	}
++	var length uint16
++	if err := binary.Read(c.Conn, binary.BigEndian, &length); err != nil {
++		return M.Socksaddr{}, err
++	}
++	_, err := buffer.ReadFullFrom(c.Conn, int(length))
++	if err != nil {
++		return M.Socksaddr{}, err
++	}
++	return c.destination, nil
++}
++
++func (c *PacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
++	n, err := c.Read(p)
++	if err != nil {
++		return 0, nil, err
++	}
++	if c.destination.IsFqdn() {
++		return n, c.destination, nil
++	}
++	return n, c.destination.UDPAddr(), nil
++}
++
++func (c *PacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
++	return c.Write(p)
++}
++
++func (c *PacketConn) FrontHeadroom() int               { return requestLen(c.destination) + 2 }
++func (c *PacketConn) NeedAdditionalReadDeadline() bool { return true }
++func (c *PacketConn) Upstream() any                    { return c.Conn }
+diff --git a/transport/x365/conn_test.go b/transport/x365/conn_test.go
+new file mode 100644
+index 00000000..d916a34e
+--- /dev/null
++++ b/transport/x365/conn_test.go
+@@ -0,0 +1,56 @@
++package x365
++
++import (
++	"bytes"
++	"encoding/hex"
++	"io"
++	"testing"
++
++	M "github.com/metacubex/sing/common/metadata"
++)
++
++func TestRequestWireFormat(t *testing.T) {
++	client, err := NewClient("376aac10-754a-4b62-9855-6683c9adafce")
++	if err != nil {
++		t.Fatal(err)
++	}
++	destination := M.ParseSocksaddrHostPort("example.com", 443)
++	var output bytes.Buffer
++	if err = WriteRequest(&output, client.key, CommandTCP, destination, []byte("PAYLOAD")); err != nil {
++		t.Fatal(err)
++	}
++	packet := output.Bytes()
++	if string(packet[:4]) != "X365" || packet[4] != Version || packet[5] != CommandTCP {
++		t.Fatalf("prefix=%x", packet[:6])
++	}
++	wantUUID, _ := hex.DecodeString("376aac10754a4b6298556683c9adafce")
++	if !bytes.Equal(packet[6:22], wantUUID) {
++		t.Fatalf("uuid=%x", packet[6:22])
++	}
++	if packet[22] != 0x01 || packet[23] != 0xbb || packet[24] != 0x02 || packet[25] != 11 || string(packet[26:37]) != "example.com" {
++		t.Fatalf("destination=%x", packet[22:])
++	}
++	if string(packet[len(packet)-7:]) != "PAYLOAD" {
++		t.Fatalf("payload=%x", packet)
++	}
++}
++
++func TestResponseValidation(t *testing.T) {
++	if err := ReadResponse(bytes.NewReader([]byte("X365\x01"))); err != nil {
++		t.Fatal(err)
++	}
++	if err := ReadResponse(bytes.NewReader([]byte("VLESS"))); err == nil {
++		t.Fatal("invalid response accepted")
++	}
++	if err := ReadResponse(io.LimitReader(bytes.NewReader([]byte("X36")), 3)); err == nil {
++		t.Fatal("short response accepted")
++	}
++}
++
++func TestUDPFrontHeadroomIncludesLengthPrefix(t *testing.T) {
++	destination := M.ParseSocksaddrHostPort("example.com", 53)
++	packetConn := &PacketConn{destination: destination}
++	if got, want := packetConn.FrontHeadroom(), requestLen(destination)+2; got != want {
++		t.Fatalf("FrontHeadroom=%d want=%d", got, want)
++	}
++}
+-- 
+2.47.3
+
