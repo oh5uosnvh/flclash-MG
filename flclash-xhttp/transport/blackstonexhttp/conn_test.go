@@ -22,8 +22,11 @@ func TestKeyDerivationAndPasswordToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := hex.EncodeToString(client.key[:]); got != "0a8583f039b887cad22ad535d06efc66" {
+	if got := hex.EncodeToString(client.key[:]); got != "495bcfb90cbb1d7025d882a0be2fc305" {
 		t.Fatalf("key=%s", got)
+	}
+	if got := hex.EncodeToString(client.magic); got != "8a7beebb5a40a02f5d54a8a15ce28274" {
+		t.Fatalf("magic=%s", got)
 	}
 	if got := hex.EncodeToString(client.token); got != testTokenHex {
 		t.Fatalf("token=%s", got)
@@ -69,7 +72,7 @@ func TestStreamRoundTripAndPrefixLayout(t *testing.T) {
 	serverDone := make(chan error, 1)
 	go func() {
 		addressLength := M.SocksaddrSerializer.AddrPortLen(destination)
-		headerLength := MagicOffset + len(Magic) + 1 + len(client.token) + 1 + IVSize
+		headerLength := MagicOffset + len(client.magic) + 1 + len(client.token) + 1 + IVSize
 		packet := make([]byte, headerLength+addressLength+len(requestPayload))
 		if _, readErr := io.ReadFull(right, packet); readErr != nil {
 			serverDone <- readErr
@@ -79,11 +82,11 @@ func TestStreamRoundTripAndPrefixLayout(t *testing.T) {
 			serverDone <- io.ErrUnexpectedEOF
 			return
 		}
-		if !bytes.Equal(packet[MagicOffset:MagicOffset+len(Magic)], Magic) {
+		if !bytes.Equal(packet[MagicOffset:MagicOffset+len(client.magic)], client.magic) {
 			serverDone <- io.ErrUnexpectedEOF
 			return
 		}
-		cursor := MagicOffset + len(Magic)
+		cursor := MagicOffset + len(client.magic)
 		if int(packet[cursor]) != len(client.token) {
 			serverDone <- io.ErrUnexpectedEOF
 			return
@@ -117,7 +120,7 @@ func TestStreamRoundTripAndPrefixLayout(t *testing.T) {
 		responseIV := bytes.Repeat([]byte{0x42}, IVSize)
 		responseCiphertext := make([]byte, len(responsePayload))
 		ctrForTest(t, client.key[:], responseIV).XORKeyStream(responseCiphertext, responsePayload)
-		response := append([]byte("server-camouflage"), Magic...)
+		response := append([]byte("server-camouflage"), client.magic...)
 		response = append(response, byte(len(client.token)))
 		response = append(response, client.token...)
 		response = append(response, byte(IVSize))

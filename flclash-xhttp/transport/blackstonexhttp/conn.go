@@ -30,18 +30,39 @@ const (
 	RandomPrefixSize  = 60
 	MagicOffset       = SessionSize + RandomPrefixSize
 	maxResponseHeader = 64 * 1024
-	DefaultKey1       = "177fd09cb1d8211b9649f0216d97d7d3"
+	// DefaultKey1 is the 2026-09 server-rotated default key1 (Neko libcore
+	// parity). Nodes normally carry their own key1 inside password.
+	DefaultKey1 = "11cb12c8cf84e0568896a7f6bd61ab53"
 )
 
-var Magic = []byte{
+// Since the 2026-09 server-side key1 rotation the wire MAGIC is PER-KEY1:
+// MD5(key1ASCII + magicSuffix) — it is no longer a constant. The fixed bytes
+// below are the legacy (August generation, key1 177fd09c…) fingerprint and are
+// only used as the fallback for an empty key1. Hardcoding them for any other
+// key1 makes the gateway reject the handshake ("response magic not found").
+var legacyMagic = []byte{
 	0x62, 0xd7, 0x70, 0x75, 0x10, 0x60, 0x53, 0xa2,
 	0xee, 0x4f, 0xaf, 0x95, 0x89, 0xf9, 0xa2, 0x06,
+}
+
+// magicSuffix is the domain-separation string the official kernel appends to
+// key1 before MD5 (recovered from libgojni.so PickCipher).
+const magicSuffix = "do not hack this protocol please"
+
+// deriveMagic reproduces the official PickCipher magic derivation.
+func deriveMagic(key1 string) []byte {
+	if key1 == "" {
+		return append([]byte(nil), legacyMagic...)
+	}
+	sum := md5.Sum([]byte(key1 + magicSuffix))
+	return sum[:]
 }
 
 type Client struct {
 	key     [KeySize]byte
 	session [SessionSize]byte
 	token   []byte
+	magic   []byte // per-key1 derived wire magic (see deriveMagic)
 }
 
 func kdfMD5(secret []byte, keyLen int) []byte {
@@ -121,7 +142,10 @@ func NewClient(password, sessionHex, authHex string) (*Client, error) {
 	if len(token) == 0 || len(token) > 255 {
 		return nil, fmt.Errorf("xhttp: auth token length must be 1..255, got %d", len(token))
 	}
-	client := &Client{token: append([]byte(nil), token...)}
+	client := &Client{
+		token: append([]byte(nil), token...),
+		magic: deriveMagic(key1),
+	}
 	copy(client.session[:], session)
 	copy(client.key[:], kdfMD5([]byte(key1), KeySize))
 	return client, nil
@@ -185,10 +209,10 @@ func (c *Conn) prefix(iv []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]byte, 0, MagicOffset+len(Magic)+1+len(c.client.token)+1+IVSize)
+	out := make([]byte, 0, MagicOffset+len(c.client.magic)+1+len(c.client.token)+1+IVSize)
 	out = append(out, c.client.session[:]...)
 	out = append(out, randomPrefix...)
-	out = append(out, Magic...)
+	out = append(out, c.client.magic...)
 	out = append(out, byte(len(c.client.token)))
 	out = append(out, c.client.token...)
 	out = append(out, byte(IVSize))
@@ -245,7 +269,7 @@ func (c *Conn) Write(payload []byte) (int, error) {
 }
 
 func (c *Conn) parseResponseHeader() ([]byte, bool, error) {
-	magicAt := bytes.Index(c.readBuffer, Magic)
+	magicAt := bytes.Index(c.readBuffer, c.client.magic)
 	if magicAt < 0 {
 		if len(c.readBuffer) > maxResponseHeader {
 			log.Warnln("[xhttp] response magic not found in %dB (dst=%v), first bytes: % x", len(c.readBuffer), c.destination, c.readBuffer[:min(32, len(c.readBuffer))])
@@ -253,7 +277,7 @@ func (c *Conn) parseResponseHeader() ([]byte, bool, error) {
 		}
 		return nil, false, nil
 	}
-	cursor := magicAt + len(Magic)
+	cursor := magicAt + len(c.client.magic)
 	if cursor >= len(c.readBuffer) {
 		return nil, false, nil
 	}
