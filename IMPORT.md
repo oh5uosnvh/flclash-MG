@@ -22,3 +22,15 @@
 - `archive/` = 两个完整可构建 FlClash 工程的全量归档（flclash-private 通用四协议版、
   FlClash-fastup FastUP 版），内容与源仓库工作树字节一致。
 - NekoBox 侧魔改见姊妹仓库 **Nekobox-MG**。
+
+## 修复与管线现状（2026-10）
+
+- **xhttp 已修复可用**：黑石服务端 2026-09 key1 轮换后，wire magic 需按
+  `MD5(key1 + "do not hack this protocol please")` 每 key1 派生（不再硬编码旧
+  常量）。修复落在 `flclash-xhttp/transport/blackstonexhttp/conn.go`
+  （含 `conn_test.go` 期望值同步），已随内核 `clash-meta-mods@mods` 构建验证。
+- **内核仓库**：`oh5uosnvh/clash-meta-mods`（分支 `mods`，基点 = FlClash
+  v0.8.99 锁定的 chen08209/Clash.Meta `8597778c` + 6 个协议补丁 + xhttp 修复）。
+- **构建管线**：`oh5uosnvh/flclash-private` 的 `manual-build.yaml`
+  （platform: android/both/windows，kernel_ref=mods，构建后校验协议标记并发布 Release）。
+- **UI 改动**（连体按钮 / 标题定位交互）独立仓库：`oh5uosnvh/flclash-UI`。
