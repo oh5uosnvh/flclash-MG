@@ -15,7 +15,7 @@ on:
       kernel_ref:
         description: 'clash-meta-mods ref (branch/sha) — kernel with private protocols'
         required: false
-        default: 'mods'
+        default: '6f89252150993dafef673d1ed168fd99a8d00271'
       run_checks:
         description: 'Run format/analyze/tests before packaging'
         required: true
