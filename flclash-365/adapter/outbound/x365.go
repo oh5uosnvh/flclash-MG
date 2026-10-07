@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/metacubex/mihomo/common/convert"
@@ -25,6 +26,25 @@ import (
 	M "github.com/metacubex/sing/common/metadata"
 	"github.com/metacubex/tls"
 )
+
+// The official 1.0.63 client uses Chrome/120 at the HTTP layer; the
+// server rejects mihomo's newer randomized UA with 403 before X365 is read.
+const efanXHTTPUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
+func prepareX365XHTTPHeaders(headers map[string]string) map[string]string {
+	prepared := make(map[string]string, len(headers)+1)
+	hasUA := false
+	for key, value := range headers {
+		prepared[key] = value
+		if strings.EqualFold(key, "User-Agent") {
+			hasUA = true
+		}
+	}
+	if !hasUA {
+		prepared["User-Agent"] = efanXHTTPUserAgent
+	}
+	return prepared
+}
 
 // X365 is a private VLESS-derived protocol used by 饿饭/365VPN. Its wire header
 // is "X365"+ver+cmd+uuid+addr and it is carried over the same transports as
@@ -399,7 +419,7 @@ func NewX365(option X365Option) (*X365, error) {
 			Host:                 requestHost,
 			Path:                 v.option.XHTTPOpts.Path,
 			Mode:                 v.option.XHTTPOpts.Mode,
-			Headers:              v.option.XHTTPOpts.Headers,
+			Headers:              prepareX365XHTTPHeaders(v.option.XHTTPOpts.Headers),
 			NoGRPCHeader:         v.option.XHTTPOpts.NoGRPCHeader,
 			XPaddingBytes:        v.option.XHTTPOpts.XPaddingBytes,
 			XPaddingObfsMode:     v.option.XHTTPOpts.XPaddingObfsMode,
