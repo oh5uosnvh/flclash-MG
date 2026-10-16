@@ -67,7 +67,9 @@ func (o *Oppa) DialContext(ctx context.Context, metadata *C.Metadata) (_ C.Conn,
 		return nil, errors.New("oppa: UDP is delivered via ListenPacketContext")
 	}
 
-	destination := M.ParseSocksaddrHostPort(metadata.Host, metadata.DstPort)
+	// Host is empty for direct-IP applications (for example Telegram).
+	// Metadata.String preserves a domain when present, otherwise uses DstIP.
+	destination := M.ParseSocksaddrHostPort(metadata.String(), metadata.DstPort)
 	conn, err := o.dialTLS(ctx)
 	if err != nil {
 		return nil, err
