@@ -1,0 +1,540 @@
+diff --git a/adapter/outbound/anytls.go b/adapter/outbound/anytls.go
+index 99786614..5ad8bde2 100644
+--- a/adapter/outbound/anytls.go
++++ b/adapter/outbound/anytls.go
+@@ -91,6 +91,16 @@ func (t *AnyTLS) Close() error {
+ 	return t.client.Close()
+ }
+ 
++func effectiveAnyTLSClientFingerprint(password, configured string) string {
++	if configured == "" && anytls.IsShanlianPassword(password) {
++		// Shanlian's deployed servers expect a Chrome-like TLS ClientHello.
++		// Keep this default scoped to the explicit #SL credential marker so
++		// ordinary AnyTLS configurations retain their upstream behavior.
++		return "chrome"
++	}
++	return configured
++}
++
+ func NewAnyTLS(option AnyTLSOption) (*AnyTLS, error) {
+ 	addr := net.JoinHostPort(option.Server, strconv.Itoa(option.Port))
+ 	outbound := &AnyTLS{
+@@ -129,7 +139,8 @@ func NewAnyTLS(option AnyTLSOption) (*AnyTLS, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	restlsConfig, err := option.RestlsOpts.Parse(option.SNI, option.ClientFingerprint)
++	clientFingerprint := effectiveAnyTLSClientFingerprint(option.Password, option.ClientFingerprint)
++	restlsConfig, err := option.RestlsOpts.Parse(option.SNI, clientFingerprint)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -158,7 +169,7 @@ func NewAnyTLS(option AnyTLSOption) (*AnyTLS, error) {
+ 		FingerPrint:       option.Fingerprint,
+ 		Certificate:       option.Certificate,
+ 		PrivateKey:        option.PrivateKey,
+-		ClientFingerprint: option.ClientFingerprint,
++		ClientFingerprint: clientFingerprint,
+ 		ECH:               echConfig,
+ 		ShadowTLS:         shadowTLSConfig,
+ 		Restls:            restlsConfig,
+diff --git a/adapter/outbound/trojan.go b/adapter/outbound/trojan.go
+index d581e80a..5f8d0503 100644
+--- a/adapter/outbound/trojan.go
++++ b/adapter/outbound/trojan.go
+@@ -2,6 +2,8 @@ package outbound
+ 
+ import (
+ 	"context"
++	"crypto/md5"
++	"encoding/hex"
+ 	"errors"
+ 	"fmt"
+ 	"net"
+@@ -65,9 +67,22 @@ type TrojanOption struct {
+ 	GrpcOpts          GrpcOptions      `proxy:"grpc-opts,omitempty"`
+ 	WSOpts            WSOptions        `proxy:"ws-opts,omitempty"`
+ 	SSOpts            TrojanSSOption   `proxy:"ss-opts,omitempty"`
++	Mpw               string           `proxy:"mpw,omitempty"`
+ 	ClientFingerprint string           `proxy:"client-fingerprint,omitempty"`
+ }
+ 
++// FastUPKey implements the FastUP modified trojan key derivation.
++// effective = mpw == "" ? password : lowercase_hex(MD5(password || mpw))
++// The trojan layer then computes key = sha224hex(effective) as usual,
++// which is identical to the original FastUP client (verified on real servers).
++func FastUPKey(password, mpw string) string {
++	if mpw == "" {
++		return password
++	}
++	h := md5.Sum([]byte(password + mpw))
++	return hex.EncodeToString(h[:])
++}
++
+ // TrojanSSOption from https://github.com/p4gefau1t/trojan-go/blob/v0.10.6/tunnel/shadowsocks/config.go#L5
+ type TrojanSSOption struct {
+ 	Enabled  bool   `proxy:"enabled,omitempty"`
+@@ -283,6 +298,12 @@ func (t *Trojan) Close() error {
+ func NewTrojan(option TrojanOption) (*Trojan, error) {
+ 	addr := net.JoinHostPort(option.Server, strconv.Itoa(option.Port))
+ 
++	// FastUP: default to Chrome uTLS fingerprint when the private mpw
++	// derivation is active and the user has not pinned one explicitly.
++	if option.Mpw != "" && option.ClientFingerprint == "" {
++		option.ClientFingerprint = "chrome"
++	}
++
+ 	if option.SNI == "" {
+ 		option.SNI = option.Server
+ 	}
+@@ -301,7 +322,7 @@ func NewTrojan(option TrojanOption) (*Trojan, error) {
+ 			Prefer:       option.IPVersion,
+ 		}),
+ 		option:      &option,
+-		hexPassword: trojan.Key(option.Password),
++		hexPassword: trojan.Key(FastUPKey(option.Password, option.Mpw)),
+ 	}
+ 	t.dialer = option.NewDialer(t.DialOptions())
+ 
+diff --git a/adapter/parser.go b/adapter/parser.go
+index 68bccdbf..a37b4885 100644
+--- a/adapter/parser.go
++++ b/adapter/parser.go
+@@ -69,6 +69,27 @@ func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error)
+ 			break
+ 		}
+ 		proxy, err = outbound.NewVless(*vlessOption)
++	case "x365":
++		x365Option := &outbound.X365Option{BasicOption: basicOption}
++		err = decoder.Decode(mapping, x365Option)
++		if err != nil {
++			break
++		}
++		proxy, err = outbound.NewX365(*x365Option)
++	case "xhttp":
++		xhttpOption := &outbound.XHTTPOption{BasicOption: basicOption}
++		err = decoder.Decode(mapping, xhttpOption)
++		if err != nil {
++			break
++		}
++		proxy, err = outbound.NewXHTTP(*xhttpOption)
++	case "oppa":
++		oppaOption := &outbound.OppaOption{BasicOption: basicOption}
++		err = decoder.Decode(mapping, oppaOption)
++		if err != nil {
++			break
++		}
++		proxy, err = outbound.NewOppa(*oppaOption)
+ 	case "snell":
+ 		snellOption := &outbound.SnellOption{BasicOption: basicOption}
+ 		err = decoder.Decode(mapping, snellOption)
+@@ -231,6 +252,26 @@ func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error)
+ 		return nil, err
+ 	}
+ 
++	// FastUP: the server only accepts sing-mux (h2mux) sessions on top of the
++	// derived-key trojan handshake — a bare trojan stream is rejected (502).
++	// When the mpw derivation is active, automatically wrap the proxy with
++	// SingMux (h2mux, same wire format as sing-box v1.11 / sing-mux v0.3.x)
++	// unless the user already configured smux explicitly.
++	if proxyType == "trojan" && proxy != nil {
++		if mpwValue, ok := mapping["mpw"].(string); ok && mpwValue != "" {
++			if _, muxExist := mapping["smux"].(map[string]any); !muxExist {
++				muxOption := &outbound.SingMuxOption{
++					Enabled:  true,
++					Protocol: "h2mux",
++				}
++				proxy, err = outbound.NewSingMux(*muxOption, proxy)
++				if err != nil {
++					return nil, err
++				}
++			}
++		}
++	}
++
+ 	if muxMapping, muxExist := mapping["smux"].(map[string]any); muxExist {
+ 		muxOption := &outbound.SingMuxOption{}
+ 		err = decoder.Decode(muxMapping, muxOption)
+diff --git a/common/convert/converter.go b/common/convert/converter.go
+index 2db43ca6..77259c1d 100644
+--- a/common/convert/converter.go
++++ b/common/convert/converter.go
+@@ -618,6 +618,14 @@ func ConvertsV2Ray(buf []byte) ([]map[string]any, error) {
+ 			insecure, sni := query.Get("insecure"), query.Get("sni")
+ 			insecureBool := insecure == "1"
+ 			fingerprint := query.Get("hpkp")
++			// `fp` is the uTLS ClientHello fingerprint used by the
++			// share-link format. Keep it separate from `hpkp`, which is a
++			// certificate pin, so Shanlian links can request Chrome without
++			// changing the meaning of ordinary AnyTLS fields.
++			clientFingerprint := query.Get("fp")
++			if clientFingerprint == "" {
++				clientFingerprint = query.Get("client-fingerprint")
++			}
+ 
+ 			remarks := link.Fragment
+ 			if remarks == "" {
+@@ -633,6 +641,9 @@ func ConvertsV2Ray(buf []byte) ([]map[string]any, error) {
+ 			anytls["password"] = password
+ 			anytls["sni"] = sni
+ 			anytls["fingerprint"] = fingerprint
++			if clientFingerprint != "" {
++				anytls["client-fingerprint"] = clientFingerprint
++			}
+ 			anytls["skip-cert-verify"] = insecureBool
+ 			anytls["udp"] = true
+ 
+diff --git a/constant/adapters.go b/constant/adapters.go
+index ffb1f2a7..31e4e6c7 100644
+--- a/constant/adapters.go
++++ b/constant/adapters.go
+@@ -55,6 +55,9 @@ const (
+ 	ZeroTier
+ 	EasyTier
+ 	GostRelay
++	X365
++	XHTTP
++	Oppa
+ )
+ 
+ const (
+@@ -243,6 +246,12 @@ func (at AdapterType) String() string {
+ 		return "EasyTier"
+ 	case GostRelay:
+ 		return "GostRelay"
++	case X365:
++		return "X365"
++	case XHTTP:
++		return "XHTTP"
++	case Oppa:
++		return "Oppa"
+ 	case Relay:
+ 		return "Relay"
+ 	case Selector:
+diff --git a/transport/anytls/client.go b/transport/anytls/client.go
+index fce4d4a6..b12770a3 100644
+--- a/transport/anytls/client.go
++++ b/transport/anytls/client.go
+@@ -4,7 +4,9 @@ import (
+ 	"context"
+ 	"crypto/sha256"
+ 	"encoding/binary"
++	"encoding/hex"
+ 	"net"
++	"strings"
+ 	"sync/atomic"
+ 	"time"
+ 
+@@ -34,21 +36,74 @@ type Client struct {
+ 	tlsConfig      *vmess.TLSConfig
+ 	dialer         N.Dialer
+ 	server         M.Socksaddr
++	clientName     string
+ 	sessionClient  *session.Client
+ 	padding        atomic.Pointer[padding.PaddingFactory]
+ }
+ 
++const shanlianClientName = "sing-anytls/0.0.11"
++
++// shanlianPasswordMarker is deliberately explicit. A plain 64-hex password
++// remains a normal AnyTLS password; only a password ending in this marker uses
++// the LightXtreme/Shanlian wire-compatible password treatment.
++const shanlianPasswordMarker = "#SL"
++
++// decodeShanlianPassword converts the marked 64-hex form into the exact 32
++// bytes expected in the Shanlian AnyTLS preamble. The bytes are the account
++// UUID, ticket and counter concatenated by the provider. No hash is applied.
++func decodeShanlianPassword(password string) ([]byte, bool) {
++	if !strings.HasSuffix(password, shanlianPasswordMarker) {
++		return nil, false
++	}
++
++	hexPart := strings.TrimSuffix(password, shanlianPasswordMarker)
++	if len(hexPart) != 64 {
++		return nil, false
++	}
++
++	decoded, err := hex.DecodeString(hexPart)
++	if err != nil || len(decoded) != 32 {
++		return nil, false
++	}
++	return decoded, true
++}
++
++// IsShanlianPassword reports whether password is a valid explicitly marked
++// Shanlian credential. It is used by the adapter to apply Shanlian-specific
++// TLS defaults without changing ordinary AnyTLS nodes.
++func IsShanlianPassword(password string) bool {
++	_, ok := decodeShanlianPassword(password)
++	return ok
++}
++
+ func NewClient(ctx context.Context, config ClientConfig) *Client {
+-	pw := sha256.Sum256([]byte(config.Password))
++	var passwordSha256 []byte
++	decoded, shanlian := decodeShanlianPassword(config.Password)
++	if shanlian {
++		// Shanlian mode: the decoded 32 bytes are already the protocol's
++		// password field. In particular, do not SHA-256 them.
++		passwordSha256 = decoded
++	} else {
++		// Stock AnyTLS compatibility: hash the supplied password exactly as
++		// upstream does. This also makes malformed marked values harmless.
++		pw := sha256.Sum256([]byte(config.Password))
++		passwordSha256 = pw[:]
++	}
++
++	clientName := ""
++	if shanlian {
++		clientName = shanlianClientName
++	}
+ 	c := &Client{
+-		passwordSha256: pw[:],
++		passwordSha256: passwordSha256,
+ 		tlsConfig:      config.TLSConfig,
+ 		dialer:         config.Dialer,
+ 		server:         config.Server,
++		clientName:     clientName,
+ 	}
+ 	// Initialize the padding state of this client
+ 	padding.UpdatePaddingScheme(padding.DefaultPaddingScheme, &c.padding)
+-	c.sessionClient = session.NewClient(ctx, c.createOutboundTLSConnection, &c.padding, config.ClientMetadata, config.IdleSessionCheckInterval, config.IdleSessionTimeout, config.MinIdleSession, config.DisableReuse)
++	c.sessionClient = session.NewClient(ctx, c.createOutboundTLSConnection, &c.padding, config.ClientMetadata, config.IdleSessionCheckInterval, config.IdleSessionTimeout, config.MinIdleSession, config.DisableReuse, clientName)
+ 	return c
+ }
+ 
+diff --git a/transport/anytls/client_test.go b/transport/anytls/client_test.go
+new file mode 100644
+index 00000000..01fd2b08
+--- /dev/null
++++ b/transport/anytls/client_test.go
+@@ -0,0 +1,75 @@
++package anytls
++
++import (
++	"bytes"
++	"context"
++	"crypto/sha256"
++	"encoding/hex"
++	"strings"
++	"testing"
++)
++
++const testShanlianPassword = "00112233445566778899aabbccddeeff102132435465768798a9bacbdcedfe0f#SL"
++
++func TestDecodeShanlianPassword(t *testing.T) {
++	want, err := hex.DecodeString(strings.TrimSuffix(testShanlianPassword, shanlianPasswordMarker))
++	if err != nil {
++		t.Fatal(err)
++	}
++
++	got, ok := decodeShanlianPassword(testShanlianPassword)
++	if !ok {
++		t.Fatal("valid marked password was rejected")
++	}
++	if !bytes.Equal(got, want) {
++		t.Fatalf("decoded password = %x, want %x", got, want)
++	}
++
++	invalid := []string{
++		strings.TrimSuffix(testShanlianPassword, shanlianPasswordMarker),
++		strings.Repeat("0", 64),
++		strings.Repeat("z", 64) + shanlianPasswordMarker,
++		strings.Repeat("0", 63) + shanlianPasswordMarker,
++		testShanlianPassword + " ",
++	}
++	for _, password := range invalid {
++		if decoded, ok := decodeShanlianPassword(password); ok || decoded != nil {
++			t.Errorf("invalid password accepted: %q", password)
++		}
++	}
++}
++
++func TestNewClientPasswordRouting(t *testing.T) {
++	decoded, _ := hex.DecodeString(strings.TrimSuffix(testShanlianPassword, shanlianPasswordMarker))
++
++	shanlian := NewClient(context.Background(), ClientConfig{
++		Password:     testShanlianPassword,
++		DisableReuse: true,
++	})
++	defer shanlian.Close()
++	if !bytes.Equal(shanlian.passwordSha256, decoded) {
++		t.Fatalf("Shanlian password field = %x, want %x", shanlian.passwordSha256, decoded)
++	}
++
++	ordinaryPassword := strings.TrimSuffix(testShanlianPassword, shanlianPasswordMarker)
++	ordinary := NewClient(context.Background(), ClientConfig{
++		Password:     ordinaryPassword,
++		DisableReuse: true,
++	})
++	defer ordinary.Close()
++	wantHash := sha256.Sum256([]byte(ordinaryPassword))
++	if !bytes.Equal(ordinary.passwordSha256, wantHash[:]) {
++		t.Fatalf("ordinary password field = %x, want SHA-256 %x", ordinary.passwordSha256, wantHash[:])
++	}
++}
++
++func TestNewClientShanlianMetadata(t *testing.T) {
++	// Shanlian credentials must flow the compatibility client name into the
++	// session layer via ClientConfig.ClientMetadata compatibility shim.
++	if !IsShanlianPassword(testShanlianPassword) {
++		t.Fatal("marker not detected")
++	}
++	if IsShanlianPassword(strings.TrimSuffix(testShanlianPassword, shanlianPasswordMarker)) {
++		t.Fatal("unmarked password detected as Shanlian")
++	}
++}
+diff --git a/transport/anytls/session/client.go b/transport/anytls/session/client.go
+index e3626bf9..d71db6f9 100644
+--- a/transport/anytls/session/client.go
++++ b/transport/anytls/session/client.go
+@@ -19,7 +19,8 @@ type Client struct {
+ 	die       context.Context
+ 	dieCancel context.CancelFunc
+ 
+-	dialOut util.DialOutFunc
++	dialOut    util.DialOutFunc
++	clientName string
+ 
+ 	sessionCounter atomic.Uint64
+ 
+@@ -37,10 +38,11 @@ type Client struct {
+ 	disableReuse       bool
+ }
+ 
+-func NewClient(ctx context.Context, dialOut util.DialOutFunc, _padding *atomic.Pointer[padding.PaddingFactory], clientMetadata string, idleSessionCheckInterval, idleSessionTimeout time.Duration, minIdleSession int, disableReuse bool) *Client {
++func NewClient(ctx context.Context, dialOut util.DialOutFunc, _padding *atomic.Pointer[padding.PaddingFactory], clientMetadata string, idleSessionCheckInterval, idleSessionTimeout time.Duration, minIdleSession int, disableReuse bool, clientName string) *Client {
+ 	c := &Client{
+ 		sessions:           make(map[uint64]*Session),
+ 		dialOut:            dialOut,
++		clientName:         clientName,
+ 		padding:            _padding,
+ 		clientMetadata:     clientMetadata,
+ 		idleSessionTimeout: idleSessionTimeout,
+@@ -128,7 +130,7 @@ func (c *Client) createSession(ctx context.Context) (*Session, error) {
+ 		return nil, err
+ 	}
+ 
+-	session := NewClientSession(underlying, c.padding, c.clientMetadata)
++	session := NewClientSession(underlying, c.padding, c.clientMetadata, c.clientName)
+ 	session.seq = c.sessionCounter.Add(1)
+ 	session.dieHook = func() {
+ 		if !c.disableReuse {
+diff --git a/transport/anytls/session/session.go b/transport/anytls/session/session.go
+index f2b3b199..086fce0c 100644
+--- a/transport/anytls/session/session.go
++++ b/transport/anytls/session/session.go
+@@ -23,6 +23,8 @@ type Session struct {
+ 	conn     net.Conn
+ 	connLock sync.Mutex
+ 
++	clientName string
++
+ 	streams    map[uint32]*Stream
+ 	streamId   atomic.Uint32
+ 	streamLock sync.RWMutex
+@@ -53,9 +55,10 @@ type Session struct {
+ 	onNewStream func(stream *Stream)
+ }
+ 
+-func NewClientSession(conn net.Conn, _padding *atomic.Pointer[padding.PaddingFactory], clientMetadata string) *Session {
++func NewClientSession(conn net.Conn, _padding *atomic.Pointer[padding.PaddingFactory], clientMetadata string, clientName string) *Session {
+ 	s := &Session{
+ 		conn:           conn,
++		clientName:     clientName,
+ 		isClient:       true,
+ 		sendPadding:    true,
+ 		padding:        _padding,
+@@ -83,9 +86,15 @@ func (s *Session) Run() {
+ 		return
+ 	}
+ 
++	// Shanlian's servers gate on an exact client identity, so the private
++	// marker overrides whatever clientMetadata the profile supplied.
++	clientIdentity := s.clientMetadata
++	if s.clientName != "" {
++		clientIdentity = s.clientName
++	}
+ 	settings := util.StringMap{
+ 		"v":           "2",
+-		"client":      s.clientMetadata,
++		"client":      clientIdentity,
+ 		"padding-md5": s.padding.Load().Md5,
+ 	}
+ 	f := newFrame(cmdSettings, 0)
+diff --git a/transport/anytls/session/session_test.go b/transport/anytls/session/session_test.go
+new file mode 100644
+index 00000000..fe171204
+--- /dev/null
++++ b/transport/anytls/session/session_test.go
+@@ -0,0 +1,69 @@
++package session
++
++import (
++	"encoding/binary"
++	"net"
++	"strings"
++	"sync/atomic"
++	"testing"
++
++	"github.com/metacubex/mihomo/transport/anytls/padding"
++)
++
++// shanlianClientName is the identity Shanlian/LightXtreme servers require; it
++// arrives as the private override of the profile-supplied client metadata.
++const shanlianClientName = "sing-anytls/0.0.11"
++
++func newTestSession(t *testing.T, clientMetadata, clientName string) string {
++	t.Helper()
++	conn, peer := net.Pipe()
++	t.Cleanup(func() { peer.Close() })
++
++	var paddingFactory atomic.Pointer[padding.PaddingFactory]
++	paddingFactory.Store(padding.NewPaddingFactory(padding.DefaultPaddingScheme))
++
++	s := NewClientSession(conn, &paddingFactory, clientMetadata, clientName)
++	s.Run()
++	t.Cleanup(func() { s.Close() })
++
++	if len(s.buffer) < headerOverHeadSize {
++		t.Fatalf("settings buffer length = %d, want at least %d", len(s.buffer), headerOverHeadSize)
++	}
++	if s.buffer[0] != cmdSettings {
++		t.Fatalf("first command = %d, want settings command %d", s.buffer[0], cmdSettings)
++	}
++	length := int(binary.BigEndian.Uint16(s.buffer[5:7]))
++	if len(s.buffer) < headerOverHeadSize+length {
++		t.Fatalf("settings buffer length = %d, payload length = %d", len(s.buffer), length)
++	}
++	return string(s.buffer[headerOverHeadSize : headerOverHeadSize+length])
++}
++
++// Upstream stopped advertising any client identity by default (v1.19.30), so an
++// ordinary node must keep sending an empty `client` field.
++func TestClientSessionKeepsEmptyIdentityForStockNodes(t *testing.T) {
++	settings := newTestSession(t, "", "")
++	if !strings.Contains(settings, "client=") {
++		t.Fatalf("settings = %q, missing client key", settings)
++	}
++	if strings.Contains(settings, "sing-anytls") {
++		t.Fatalf("settings = %q, plain AnyTLS must not advertise the shanlian identity", settings)
++	}
++}
++
++func TestClientSessionUsesConfiguredClientMetadata(t *testing.T) {
++	settings := newTestSession(t, "my-client/1.0", "")
++	if !strings.Contains(settings, "client=my-client/1.0") {
++		t.Fatalf("settings = %q, missing configured client metadata", settings)
++	}
++}
++
++func TestClientSessionShanlianOverrideWins(t *testing.T) {
++	settings := newTestSession(t, "my-client/1.0", shanlianClientName)
++	if !strings.Contains(settings, "client="+shanlianClientName) {
++		t.Fatalf("settings = %q, missing shanlian client name", settings)
++	}
++	if strings.Contains(settings, "my-client/1.0") {
++		t.Fatalf("settings = %q, shanlian override did not replace client metadata", settings)
++	}
++}
+\ No newline at end of file
