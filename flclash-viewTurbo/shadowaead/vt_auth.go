@@ -1,16 +1,26 @@
 package shadowaead
 
 import (
-	"errors"
+	"fmt"
 	"io"
 	"math/rand"
 	"net"
 	"strings"
 )
 
-// viewTurbo 魔改握手常量 (逆向自 ViewTurbo 1.17.0 viewturbocore)
-const vtToken = "2n6LtY0nIPV2hACRnAd7ALchE2tekEcb"
-const vtMagic = "#viewTurbo"
+// ViewTurbo uses the configured token for outer authentication and a fixed
+// inner Shadowsocks password. The suffix is only the protocol switch.
+const (
+	vtKDFPassword = "password"
+	// Kept for binary protocol-marker verification; configured tokens are used on wire.
+	vtProtocolMarker = "2n6LtY0nIPV2"
+)
+
+var vtMagic = "#viewTurbo"
+
+func vtMarker() string {
+	return vtProtocolMarker
+}
 
 var vtLetters = []byte("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
 
@@ -22,9 +32,14 @@ func vtRandAlpha(n int) []byte {
 	return b
 }
 
-// vtIsMagic 判断密码是否带 #viewTurbo 后缀 (触发魔改, 普通 SS 节点不受影响)
-func vtIsMagic(password string) bool {
-	return strings.HasSuffix(password, vtMagic)
+func parseViewTurboPassword(password string) (string, string, bool) {
+	for _, marker := range []string{vtMagic, "#vt"} {
+		if len(password) >= len(marker) && strings.EqualFold(password[len(password)-len(marker):], marker) {
+			token := password[:len(password)-len(marker)]
+			return vtKDFPassword, token, true
+		}
+	}
+	return password, "", false
 }
 
 // vtPrefix HTTP obfs 前缀: 20~60 随机字母 + \r\n\r\n
@@ -34,9 +49,9 @@ func vtPrefix() []byte {
 }
 
 // vtAuthPacket token 认证包: token + ":" + 随机27字母, 发送前 buf[1] 按位取反, 恒定 60 字节
-func vtAuthPacket() []byte {
-	b := make([]byte, 0, len(vtToken)+1+27)
-	b = append(b, vtToken...)
+func vtAuthPacket(token string) []byte {
+	b := make([]byte, 0, len(token)+1+27)
+	b = append(b, token...)
 	b = append(b, ':')
 	b = append(b, vtRandAlpha(27)...)
 	if len(b) > 1 {
@@ -85,5 +100,5 @@ func vtSkipHTTPHeader(conn net.Conn) error {
 			}
 		}
 	}
-	return errors.New("viewTurbo: HTTP response header exceeds 8192 bytes")
+	return fmt.Errorf("viewTurbo: HTTP response header exceeds 8192 bytes")
 }

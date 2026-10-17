@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,13 +26,13 @@ func (c *memoryConn) SetReadDeadline(time.Time) error  { return nil }
 func (c *memoryConn) SetWriteDeadline(time.Time) error { return nil }
 
 func TestViewTurboAuthPacket(t *testing.T) {
-	packet := vtAuthPacket()
-	if len(packet) != 60 {
+	packet := vtAuthPacket("test-token")
+	if len(packet) != len("test-token")+28 {
 		t.Fatalf("auth length=%d", len(packet))
 	}
 	packet[1] = ^packet[1]
-	if string(packet[:len(vtToken)]) != vtToken || packet[len(vtToken)] != ':' {
-		t.Fatalf("auth token mismatch: %q", packet[:len(vtToken)+1])
+	if string(packet[:len("test-token")]) != "test-token" || packet[len("test-token")] != ':' {
+		t.Fatalf("auth token mismatch: %q", packet[:len("test-token")+1])
 	}
 }
 
@@ -50,22 +51,22 @@ func TestViewTurboPrefix(t *testing.T) {
 	}
 }
 
-func TestViewTurboDialConnKeepsSaltLazy(t *testing.T) {
+func TestViewTurboDialConnMatchesNekoEagerRequest(t *testing.T) {
 	method, err := NewMethod("chacha20-ietf-poly1305", C.MethodOptions{Password: "password" + vtMagic})
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := &memoryConn{}
+	base := &responseConn{reader: strings.NewReader("HTTP/1.1 200 OK\r\n\r\n")}
 	conn, err := method.DialConn(base, M.ParseSocksaddrHostPort("example.com", 443))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if base.writes != 2 {
-		t.Fatalf("handshake writes=%d, want prefix+auth only", base.writes)
+	if base.writes < 3 {
+		t.Fatalf("handshake writes=%d, want prefix+auth+SS request", base.writes)
 	}
 	early, ok := conn.(interface{ NeedHandshake() bool })
-	if !ok || !early.NeedHandshake() {
-		t.Fatal("salt was eagerly flushed")
+	if !ok || early.NeedHandshake() {
+		t.Fatal("ordinary Dial did not flush its SS request")
 	}
 }
 

@@ -102,11 +102,11 @@ proxies:
     server: 203.0.113.10
     port: 15889
     cipher: chacha20-ietf-poly1305
-    password: "password#viewTurbo"
+    password: "USER_TOKEN#vt"
     udp: true
 ```
 
-The suffix selects the private handshake and is stripped before standard Shadowsocks key derivation. Ordinary Shadowsocks nodes remain unchanged.
+`#vt` is only the protocol switch. `USER_TOKEN` is sent in the outer ViewTurbo authentication packet; the inner standard Shadowsocks AEAD key is always derived from the fixed password `password`. The old `#viewTurbo` suffix remains an input compatibility alias. Ordinary Shadowsocks nodes remain unchanged.
 
 ### Shanlian AnyTLS
 

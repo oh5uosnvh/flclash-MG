@@ -1,6 +1,8 @@
 # flclash-MG
 
-FlClash 魔改协议源码与构建管线汇总。仅归类整理，文件内容与源仓库一致。
+FlClash 魔改协议源码与构建管线汇总。活动目录只保留当前可构建、可验证的协议基线；旧实现仅在 archive/history 中保留，不作为构建来源。
+
+**ViewTurbo 当前基线：** `USER_TOKEN#vt`；`#vt` 只负责开关，USER_TOKEN 用于外层鉴权，固定 `password` 用于内层 Shadowsocks KDF。
 
 ## 目录
 

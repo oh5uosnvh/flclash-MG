@@ -1,10 +1,6 @@
-# sing-shadowsocks2-viewturbo
+# FlClash ViewTurbo SS 模块
 
-`github.com/metacubex/sing-shadowsocks2` v0.2.7 with the verified ViewTurbo client handshake patch used by the FlClash fork.
-
-## Wire behavior
-
-The patch is activated **only** when an AEAD Shadowsocks password ends with `#viewTurbo`. The suffix is removed before the normal legacy key derivation, so this configuration:
+当前唯一支持的配置语义：
 
 ```yaml
 - name: ViewTurbo
@@ -12,42 +8,36 @@ The patch is activated **only** when an AEAD Shadowsocks password ends with `#vi
   server: 203.0.113.10
   port: 15889
   cipher: chacha20-ietf-poly1305
-  password: "password#viewTurbo"
+  password: "USER_TOKEN#vt"
   udp: true
 ```
 
-uses the real Shadowsocks password `password` and writes:
+## 密码与握手
 
-1. `randAlpha(20..60) + "\r\n\r\n"`
-2. fixed protocol token + `:` + 27 random letters, with byte 1 inverted
-3. standard Shadowsocks AEAD salt/chunks, with the transmitted salt byte 0 inverted (KDF still uses the original salt)
+- `#vt` 是 ViewTurbo 开关，不是密码的一部分。
+- `USER_TOKEN` 是外层 ViewTurbo 鉴权 token，每个节点可以不同。
+- 内层标准 Shadowsocks AEAD 固定使用 `password` 派生密钥。
+- 发送顺序：随机 ASCII 前缀、token 鉴权包、标准 SS 请求。
+- 请求 salt 在发送时按协议翻转首字节；KDF 使用翻转前的 salt。
+- 读取响应时跳过服务端明文头，直到 `\r\n\r\n`，再读取 SS 响应 salt。
+- 普通 SS 不带 `#vt` 时完全走原生流程。
 
-The reader discards the server's plaintext HTTP response header before reading the Shadowsocks response salt.
+`#viewTurbo` 仅作为历史输入兼容别名；新配置统一使用 `#vt`。密码必须加引号，避免 YAML 将 `#` 解析为注释。
 
-## Important mihomo fix
+## 接入与校验
 
-mihomo normally calls `DialConn` for a plain SS outbound. Eagerly flushing the salt there can coalesce it with the authentication packet and deadlock the ViewTurbo gateway. For patched connections, `DialConn` deliberately returns a lazy connection after the first two writes; the salt is emitted with the first real payload, matching the known-working sing-box behavior.
-
-Normal Shadowsocks passwords are unchanged.
-
-## FlClash linkage
-
-FlClash checks this repository out as a Git submodule and its `core/go.mod` contains:
+FlClash 的 `core/go.mod` 使用本地替换：
 
 ```go
 replace github.com/metacubex/sing-shadowsocks2 => ./sing-shadowsocks2-viewturbo
 ```
 
-This makes the patched module part of both the Android arm64 and Windows amd64 core builds.
-
-## Verification
+模块测试：
 
 ```bash
 go test ./...
 ```
 
-Regression tests lock the 60-byte authentication packet, prefix format, HTTP-header skip, and lazy `DialConn` behavior.
+构建校验应检查 `#vt`、固定内层密码 `password` 和协议代码实际进入最终核心；不再检查历史固定鉴权 token。
 
-## Base and license
-
-Base: metacubex/sing-shadowsocks2 tag `v0.2.7` (`7f844b0`). License: GPL-3.0, preserved in `LICENSE`.
+本目录是协议模块的活动镜像。旧固定 token、旧 `password#viewTurbo` 语义和旧 SHA 只保留在归档补丁中，不作为构建来源。
