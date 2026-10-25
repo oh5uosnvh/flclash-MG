@@ -1,28 +1,46 @@
 # flclash-MG
 
-FlClash 魔改协议源码与构建管线汇总。活动目录只保留当前可构建、可验证的协议实现；旧实现仅在 archive/history 中保留，不作为构建来源。
-
-**ViewTurbo 使用方式：** `USER_TOKEN#vt`；`#vt` 只负责开关，USER_TOKEN 用于外层鉴权，固定 `password` 用于内层 Shadowsocks KDF。
+魔改协议独立源码镜像与构建资料仓库。各目录为一份协议/组件的完整源码，
+与构建管线实际使用的输入保持一致。本仓库不参与构建，仅作源码维护、
+单元测试与同步基准。
 
 ## 目录
 
-| 文件夹 | 协议 | 来源 |
+| 目录 | 内容 |
+|---|---|
+| `flclash-365/` | x365 出站（VLESS 变体链路 + 官方 XHTTP UA） |
+| `flclash-fastup/` | FastUP trojan（`#fastup` 后缀开关、强制 sing-mux） |
+| `flclash-oppa/` | oppa 出站（NekoBoxYF oppa 协议） |
+| `flclash-shanlian/` | Shanlian AnyTLS 兼容（客户端/会话身份） |
+| `flclash-viewTurbo/` | ViewTurbo sing-shadowsocks2 分支（`#vt` 后缀开关） |
+| `flclash-xhttp/` | MG 私有 xhttp（blackstonexhttp 传输） |
+| `flclash-gjgx/` | 构建管线校验脚本与协议说明 |
+| `archive/` | 历史工程归档，仅供查阅，不参与构建 |
+
+## 同步规则
+
+以上目录以构建管线实际输入为唯一基准：管线用哪份源码，本仓库就同步哪份。
+不记录来源分支、提交或版本号。
+
+## 构建管线（说明）
+
+统一工作流在客户端工程仓库执行：
+
+1. 校验活动文件（UI 镜像、协议校验脚本、内核挂载点）；
+2. 检出协议内核（工作流入参指定引用，缺省为内核默认分支）；
+3. `dart format` / `flutter analyze` / 定向 widget 测试 / Go wrapper 测试；
+4. 协议源码单元测试（x365 / anytls / blackstonexhttp / oppa / snell /
+   parser / convert / viewTurbo 全套）；
+5. Android（arm64 / arm）与 Windows（amd64）打包；
+6. 产物协议标记校验（`flclash-gjgx` 的 verify 脚本）；
+7. 上传制品并发布预发布版本。
+
+## 后缀开关
+
+| 后缀 | 位置 | 效果 |
 |---|---|---|
-| `flclash-365` | 365 / 饿饭 | clash-meta-mods（mods 内核） |
-| `flclash-shanlian` | 闪连 AnyTLS（#SL） | clash-meta-mods（mods 内核） |
-| `flclash-viewTurbo` | ViewTurbo SS | sing-shadowsocks2-viewturbo |
-| `flclash-fastup` | FastUP Trojan（mpw + h2mux） | clash-meta-mods（fastup-mux 内核）+ FlClash-fastup 集成面 |
-| `flclash-xhttp` | 黑石 xhttp | clash-meta-mods（mods 内核） |
-| `flclash-oppa` | oppa | clash-meta-mods（mods 内核） |
-| `flclash-gjgx` | 构建管线 | flclash-private（CI + 协议说明）+ 内核注册补丁 |
+| `#x365` | VLESS UUID 末尾 | 走 x365 出站，显示类型仍为 VLESS |
+| `#vt` | SS 密码末尾 | 走 ViewTurbo 握手，显示类型仍为 SS |
+| `#fastup` | trojan 密码末尾 | 走 FastUP 握手，显示类型仍为 trojan |
 
-精确来源（仓库 / 分支 / commit）见 `IMPORT.md`。
-
-## 归档（完整可构建工程）
-
-| 文件夹 | 内容 | commit |
-|---|---|---|
-| `archive/flclash-private` | 通用四协议版 FlClash 完整工程（x365 / 黑石 xhttp / ViewTurbo / 闪连 集成 + CI） | 7979bf3 |
-| `archive/FlClash-fastup` | FastUP 版 FlClash 完整工程 | 2204585 |
-
-NekoBox 侧魔改见姊妹仓库 **Nekobox-MG**。
+无后缀一律走标准协议实现。

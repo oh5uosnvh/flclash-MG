@@ -75,6 +75,25 @@ type TrojanOption struct {
 // effective = mpw == "" ? password : lowercase_hex(MD5(password || mpw))
 // The trojan layer then computes key = sha224hex(effective) as usual,
 // which is identical to the original FastUP client (verified on real servers).
+// fastupPassword removes the routing marker from a FastUP node's password.
+// "#fastup" only selects the modified handshake; the server derives the key
+// from the bare password, so feeding the marker into the MD5 produces a key
+// the gateway rejects.
+// Keep the actual routing suffix runtime-backed: ARM64 may otherwise lower
+// constant suffix comparisons to integer immediates, defeating package audits.
+var fastupSuffix = "#fastup"
+
+func HasFastUPSuffix(password string) bool {
+	return strings.HasSuffix(strings.ToLower(password), fastupSuffix)
+}
+
+func fastupPassword(password string) string {
+	if HasFastUPSuffix(password) {
+		return password[:len(password)-len(fastupSuffix)]
+	}
+	return password
+}
+
 func FastUPKey(password, mpw string) string {
 	if mpw == "" {
 		return password
@@ -298,10 +317,14 @@ func (t *Trojan) Close() error {
 func NewTrojan(option TrojanOption) (*Trojan, error) {
 	addr := net.JoinHostPort(option.Server, strconv.Itoa(option.Port))
 
-	// FastUP: default to Chrome uTLS fingerprint when the private mpw
-	// derivation is active and the user has not pinned one explicitly.
-	if option.Mpw != "" && option.ClientFingerprint == "" {
-		option.ClientFingerprint = "chrome"
+	// mpw alone never enables FastUP. Unmarked nodes retain standard Trojan.
+	fastup := HasFastUPSuffix(option.Password)
+	password := option.Password
+	if fastup {
+		password = FastUPKey(fastupPassword(password), option.Mpw)
+		if option.ClientFingerprint == "" {
+			option.ClientFingerprint = "chrome"
+		}
 	}
 
 	if option.SNI == "" {
@@ -322,7 +345,7 @@ func NewTrojan(option TrojanOption) (*Trojan, error) {
 			Prefer:       option.IPVersion,
 		}),
 		option:      &option,
-		hexPassword: trojan.Key(FastUPKey(option.Password, option.Mpw)),
+		hexPassword: trojan.Key(password),
 	}
 	t.dialer = option.NewDialer(t.DialOptions())
 

@@ -317,7 +317,7 @@ func NewX365(option X365Option) (*X365, error) {
 		Base: NewBase(BaseOption{
 			Name:         option.Name,
 			Addr:         net.JoinHostPort(option.Server, strconv.Itoa(option.Port)),
-			Type:         C.X365,
+			Type:         C.Vless,
 			ProviderName: option.ProviderName,
 			UDP:          option.UDP,
 			TFO:          option.TFO,
