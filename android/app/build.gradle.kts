@@ -38,6 +38,12 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    if (mgBuild) {
+        buildFeatures {
+            resValues = true
+        }
+    }
+
     defaultConfig {
         applicationId = if (mgBuild) "com.follow.clash.rs.mg" else "com.follow.clash.rs"
         if (mgBuild) resValue("string", "app_name", "FlClash MG")
