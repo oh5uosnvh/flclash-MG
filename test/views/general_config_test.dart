@@ -61,25 +61,28 @@ void main() {
     expect(find.text(l.updateChannel), findsNothing);
   });
 
-  testWidgets('lists no override until one is added', (tester) async {
-    await pumpGeneralView(tester);
-    final l = currentAppLocalizations;
+  testWidgets(
+    'connection toggles set effective overrides without duplicate rows',
+    (tester) async {
+      await pumpGeneralView(tester);
+      final l = currentAppLocalizations;
 
-    expect(find.text(l.tcpConcurrent), findsNothing);
-    expect(find.text(l.testUrl), findsNothing);
-    expect(find.textContaining(l.generalOverrideDesc), findsOneWidget);
+      expect(find.text(l.tcpConcurrent), findsOneWidget);
+      expect(find.text(l.unifiedDelay), findsOneWidget);
+      expect(find.text(l.testUrl), findsOneWidget);
+      expect(find.text(l.delayTestTimeout), findsOneWidget);
 
-    await tester.tap(find.text(l.addOverrideEntry));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(l.tcpConcurrent));
-    await tester.pumpAndSettle();
-    await tester.tapAt(Offset.zero);
-    await tester.pumpAndSettle();
+      await tester.tap(find.text(l.unifiedDelay));
+      await tester.pumpAndSettle();
 
-    expect(config().generalOverrideKeys, {GeneralOverrideKey.tcpConcurrent});
-    expect(config().tcpConcurrent, defaultClashConfig.tcpConcurrent);
-    expect(find.text(l.tcpConcurrent), findsOneWidget);
-  });
+      expect(
+        config().generalOverrideKeys,
+        contains(GeneralOverrideKey.unifiedDelay),
+      );
+      expect(config().unifiedDelay, isFalse);
+      expect(find.text(l.unifiedDelay), findsOneWidget);
+    },
+  );
 
   testWidgets('removing an override resets its value', (tester) async {
     container

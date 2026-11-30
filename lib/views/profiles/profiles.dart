@@ -7,9 +7,11 @@ import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
+import 'package:fl_clash/ui/scroll_title.dart';
 import 'package:fl_clash/views/profiles/custom/custom.dart';
 import 'package:fl_clash/views/profiles/extend/extend.dart';
 import 'package:fl_clash/widgets/widgets.dart';
+import 'package:flutter/rendering.dart' show MatrixUtils;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,11 +20,28 @@ import 'add.dart';
 import 'edit.dart';
 import 'preview.dart';
 
+const _profileMenuExtent = 48.0;
+const _profileBadgeExtent = 24.0;
+const _profileInfoGap = 4.0;
+const _profileMoreGlyph = Glyph([
+  GlyphCircle(12, 5.5, 1.9, role: GlyphRole.line, solid: true),
+  GlyphCircle(12, 12, 1.9, role: GlyphRole.line, solid: true),
+  GlyphCircle(12, 18.5, 1.9, role: GlyphRole.line, solid: true),
+]);
+
 double get _profileItemHeight {
   final measure = globalState.measure;
   return listRowExtent(
-    titleHeight: measure.textHeight(AppTextStyle.headline),
-    subtitleHeight: measure.textHeight(AppTextStyle.footnote),
+    titleHeight: math.max(
+      _profileMenuExtent,
+      measure.textHeight(AppTextStyle.headline),
+    ),
+    subtitleHeight:
+        _profileInfoGap +
+        math.max(
+          _profileBadgeExtent,
+          measure.textHeight(AppTextStyle.footnote),
+        ),
   );
 }
 
@@ -38,6 +57,7 @@ class ProfilesView extends ConsumerStatefulWidget {
 
 class _ProfilesViewState extends ConsumerState<ProfilesView> {
   bool _isUpdating = false;
+  final _gridKey = GlobalKey<_ProfilesGridState>();
 
   Future<void> _updateProfiles(List<Profile> profiles) async {
     if (_isUpdating == true) {
@@ -103,6 +123,13 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
         return Scaffold(
           isLoading: isLoading,
           title: appLocalizations.profiles,
+          titleWidget: picker
+              ? null
+              : ScrollTitle(
+                  title: appLocalizations.profiles,
+                  onTap: () => _gridKey.currentState?.handleTitleTap(),
+                  onLongPress: () => _gridKey.currentState?.scrollToBottom(),
+                ),
           iconActions: picker ? const [] : _buildActions(state.profiles),
           actions: state.profiles.isEmpty || picker
               ? null
@@ -131,6 +158,7 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
               ),
             ),
             child: _ProfilesGrid(
+              key: _gridKey,
               profiles: state.profiles,
               currentProfileId: state.currentProfileId,
               spacing: spacing,
@@ -145,6 +173,7 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
 
 class _ProfilesGrid extends ConsumerStatefulWidget {
   const _ProfilesGrid({
+    super.key,
     required this.profiles,
     required this.currentProfileId,
     required this.spacing,
@@ -196,6 +225,48 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
     spacing: widget.spacing,
     minItemWidth: profileItemMinWidth.ap(context),
   );
+
+  void _animateTo(ScrollPosition position, double offset) {
+    unawaited(
+      position.animateTo(
+        offset.clamp(position.minScrollExtent, position.maxScrollExtent),
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOutCubic,
+      ),
+    );
+  }
+
+  void handleTitleTap() {
+    final controller = _controller;
+    if (controller == null || !controller.hasClients) {
+      return;
+    }
+    final position = controller.position;
+    final index = widget.profiles.indexWhere(
+      (profile) => profile.id == widget.currentProfileId,
+    );
+    if (index < 0) {
+      _animateTo(position, position.minScrollExtent);
+      return;
+    }
+    final height = _profileItemHeight;
+    final row = index ~/ _columnsFor(context.size!.width);
+    final rowOffset = row * (height + widget.spacing);
+    final top = _padding.top + rowOffset;
+    final edge = position.viewportDimension * 0.15;
+    final isVisible =
+        top + height > position.pixels + edge &&
+        top < position.pixels + position.viewportDimension - edge;
+    _animateTo(position, isVisible ? position.minScrollExtent : rowOffset);
+  }
+
+  void scrollToBottom() {
+    final controller = _controller;
+    if (controller != null && controller.hasClients) {
+      final position = controller.position;
+      _animateTo(position, position.maxScrollExtent);
+    }
+  }
 
   double? _revealOffset({
     required double width,
@@ -528,13 +599,55 @@ class ProfileItem extends ConsumerWidget {
     ];
   }
 
+  void _openMenu(
+    BuildContext buttonContext,
+    BuildContext cardContext,
+    List<PopupMenuItem> items,
+  ) {
+    final navigator = Navigator.maybeOf(buttonContext);
+    final navigatorBox = navigator?.context.findRenderObject();
+    final buttonBox = buttonContext.findRenderObject();
+    final cardBox = cardContext.findRenderObject();
+    if (navigator == null ||
+        navigatorBox is! RenderBox ||
+        buttonBox is! RenderBox ||
+        !buttonBox.hasSize ||
+        cardBox is! RenderBox ||
+        !cardBox.hasSize) {
+      return;
+    }
+    final point = buttonBox.localToGlobal(
+      buttonBox.size.center(Offset.zero),
+      ancestor: navigatorBox,
+    );
+    final cardRect = MatrixUtils.transformRect(
+      cardBox.getTransformTo(navigatorBox),
+      Offset.zero & cardBox.size,
+    );
+    unawaited(
+      navigator.push(
+        AnchoredPopupRoute<void>(
+          barrierLabel: UiLocalizations.of(buttonContext).close,
+          placement: PopupPlacement.belowPoint,
+          elevated: ElevatedSurfaceTheme.isIn(buttonContext),
+          anchorOf: () => point & Size.zero,
+          avoid: cardRect,
+          builder: (_) => PopupMenu(items: items),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final isUpdating = ref.watch(isUpdatingProvider(profile.updatingKey));
-    final subscriptionInfo = _subscriptionInfo;
+    final expire = _subscriptionInfo?.expireDate;
     final isSelected = profile.id == groupValue;
+    final menuItems = isUpdating ? null : _menuItems(context, ref);
+    const badgeInset = (_profileMenuExtent - _profileBadgeExtent) / 2;
+    final insets = context.listInsets;
     return ContextMenuRegion(
-      menuItems: isUpdating ? null : _menuItems(context, ref),
+      menuItems: menuItems,
       child: Card(
         enterActionsOnRight: true,
         radius: AppCorner.xl,
@@ -545,27 +658,82 @@ class ProfileItem extends ConsumerWidget {
         child: ListItem(
           key: Key(profile.id.toString()),
           minTileHeight: _profileItemHeight,
-          trailing: Row(
+          minVerticalPadding: listTwoLineRowVerticalPadding,
+          padding: EdgeInsetsDirectional.only(
+            start: insets.leading,
+            end: math.max(0.0, insets.leading - badgeInset),
+          ),
+          title: Column(
             mainAxisSize: MainAxisSize.min,
-            spacing: 8,
+            spacing: _profileInfoGap,
             children: [
-              if (profile.type == ProfileType.custom)
-                _GroupsCountChip(profileId: profile.id)
-              else
-                _buildTrailing(context, isUpdating: isUpdating),
-              if (isSelected) const SelectionBadge(size: 24),
+              Row(
+                spacing: 8,
+                children: [
+                  Expanded(
+                    child: ChipTitle(
+                      title: profile.realLabel,
+                      expire: expire,
+                      style: AppTextStyle.headline.of(context),
+                    ),
+                  ),
+                  Builder(
+                    builder: (buttonContext) => SizedBox.square(
+                      dimension: _profileMenuExtent,
+                      child: IconButton(
+                        tooltip: context.appLocalizations.more,
+                        padding: EdgeInsets.zero,
+                        onPressed: menuItems == null
+                            ? null
+                            : () =>
+                                  _openMenu(buttonContext, context, menuItems),
+                        icon: GlyphIcon(
+                          _profileMoreGlyph,
+                          size: 28,
+                          color: context.colorScheme.primary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              Padding(
+                padding: const EdgeInsetsDirectional.only(end: badgeInset),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    minHeight: _profileBadgeExtent,
+                  ),
+                  child: Row(
+                    spacing: 8,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _subtitle(context),
+                          style: AppTextStyle.footnote.of(context).toLighter,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (profile.type == ProfileType.custom)
+                        _GroupsCountChip(profileId: profile.id)
+                      else
+                        Flexible(
+                          child: DefaultTextStyle.merge(
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            child: _buildTrailing(
+                              context,
+                              isUpdating: isUpdating,
+                            ),
+                          ),
+                        ),
+                      if (isSelected)
+                        const SelectionBadge(size: _profileBadgeExtent),
+                    ],
+                  ),
+                ),
+              ),
             ],
-          ),
-          title: ChipTitle(
-            title: profile.realLabel,
-            expire: subscriptionInfo?.expireDate,
-            style: AppTextStyle.headline.of(context),
-          ),
-          subtitle: Text(
-            _subtitle(context),
-            style: AppTextStyle.footnote.of(context).toLighter,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
           ),
         ),
       ),

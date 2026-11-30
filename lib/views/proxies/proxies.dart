@@ -3,6 +3,7 @@ import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
+import 'package:fl_clash/ui/scroll_title.dart';
 import 'package:fl_clash/views/proxies/list.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/widgets.dart';
@@ -173,6 +174,14 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
       ],
       menuItems: picker ? const [] : _buildMenuItems(context, style),
       title: context.appLocalizations.proxies,
+      titleWidget: style.type == ProxiesType.tab
+          ? ScrollTitle(
+              title: context.appLocalizations.proxies,
+              onTap: () => _proxiesTabKey.currentState?.handleTitleTap(),
+              onLongPress: () =>
+                  _proxiesTabKey.currentState?.scrollCurrentGroupToBottom(),
+            )
+          : null,
       searchState: AppBarSearchState(onSearch: _onSearch),
       body: switch (style.type) {
         ProxiesType.tab => _tabView,

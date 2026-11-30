@@ -1101,58 +1101,89 @@ index 0000000..d542db0
 +        ProxyParse::Quarantined { .. }
 +    ));
 +}
-diff --git a/crates/config/tests/x365_legacy.rs b/crates/config/tests/x365_legacy.rs
-new file mode 100644
-index 0000000..fe82972
---- /dev/null
-+++ b/crates/config/tests/x365_legacy.rs
-@@ -0,0 +1,44 @@
-+use concord_config::proxy::{ProxyKind, Transport};
-+use concord_config::{Capabilities, ProxyParse, parse_proxy};
-+use serde_json::json;
-+
-+const UUID: &str = "01234567-89ab-4cde-8123-456789abcdef";
-+
-+fn example(kind: &str, uuid: &str, caps: &Capabilities) -> ProxyParse {
-+    let proxy = json!({
-+        "name": "example", "type": kind, "server": "relay.example.test", "port": 443,
-+        "uuid": uuid, "network": "xhttp", "tls": true,
-+        "xhttp-opts": {"host": "edge.example.test", "path": "/fixture", "mode": "stream-one"},
+diff --git a/crates/engine/src/engine/proxies.rs b/crates/engine/src/engine/proxies.rs
+index 6ad1803..5e4ce92 100644
+--- a/crates/engine/src/engine/proxies.rs
++++ b/crates/engine/src/engine/proxies.rs
+@@ -10,8 +10,6 @@ use crate::error::Failure;
+ use crate::ops;
+ use crate::views::Selected;
+ 
+-const DEFAULT_DELAY_TIMEOUT: Duration = Duration::from_secs(5);
+-
+ impl Engine {
+     pub fn selections(&self) -> BTreeMap<String, String> {
+         self.outbounds()
+@@ -108,10 +106,7 @@ impl Engine {
+                 value: -2,
+             };
+         };
+-        let timeout = u64::try_from(timeout)
+-            .ok()
+-            .filter(|millis| *millis > 0)
+-            .map_or(DEFAULT_DELAY_TIMEOUT, Duration::from_millis);
++        let timeout = Duration::from_millis(u64::try_from(timeout).unwrap_or(0));
+         outbounds
+             .test_delay_expecting(name, &url, expected, timeout)
+             .await
+diff --git a/crates/engine/src/engine/tests.rs b/crates/engine/src/engine/tests.rs
+index fc724db..1e10e80 100644
+--- a/crates/engine/src/engine/tests.rs
++++ b/crates/engine/src/engine/tests.rs
+@@ -20,6 +20,51 @@ impl EventSink for NoEvents {
+     fn publish(&self, _event: CoreEvent) {}
+ }
+ 
++#[tokio::test(start_paused = true)]
++async fn manual_delay_uses_the_explicit_or_live_default_timeout() {
++    // The listener stays open and never sends an HTTP response.
++    let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let url = format!("http://{}/generate_204", target.local_addr().unwrap());
++    let home = tempfile::tempdir().unwrap();
++    let engine = Engine::new(EngineConfig {
++        sink: Arc::new(NoEvents),
++        android: false,
++        platform: Arc::new(NativePlatform::new()),
 +    });
-+    parse_proxy(proxy.as_object().unwrap(), caps).unwrap()
-+}
++    engine.init(home.path().to_str().unwrap(), 0).unwrap();
++    std::fs::write(
++        home.path().join("config.yaml"),
++        "rules:\n  - MATCH,DIRECT\n",
++    )
++    .unwrap();
++    engine
++        .setup(SetupRequest {
++            base: None,
++            selected: BTreeMap::new(),
++            options: CoreOptions {
++                delay_test_timeout: 3400,
++                ..CoreOptions::default()
++            },
++        })
++        .await
++        .unwrap();
 +
-+#[test]
-+fn pre1_vless_marker_keeps_xhttp_and_selects_the_private_outbound() {
-+    let caps = Capabilities::full();
-+    let marked = format!("{UUID}#X365");
-+    for (kind, uuid, legacy) in [("vless", marked.as_str(), true), ("x365", UUID, false)] {
-+        let ProxyParse::Ok(def) = example(kind, uuid, &caps) else {
-+            panic!("x365 is supported");
-+        };
-+        let ProxyKind::X365(opts) = def.kind else {
-+            panic!("expected x365");
-+        };
-+        assert_eq!(opts.uuid, UUID);
-+        assert_eq!(opts.legacy_vless, legacy);
-+        assert!(matches!(opts.transport, Transport::Xhttp(_)));
++    for (timeout, expected_ms) in [(0, 3400), (1200, 1200)] {
++        let started = tokio::time::Instant::now();
++        let result = engine.test_delay("DIRECT", &url, timeout).await;
++        assert_eq!(result.value, -1);
++        assert_eq!(started.elapsed(), Duration::from_millis(expected_ms));
 +    }
-+    let ProxyParse::Ok(def) = example("vless", UUID, &caps) else {
-+        panic!("VLESS is supported");
-+    };
-+    assert!(
-+        matches!(def.kind, ProxyKind::Vless(opts) if matches!(opts.transport, Transport::Xhttp(_)))
-+    );
-+
-+    let mut limited = caps;
-+    limited.proxy_types.retain(|kind| *kind != "x365");
-+    assert!(matches!(
-+        example("vless", &marked, &limited),
-+        ProxyParse::Quarantined { reason, .. } if reason.contains("x365")
-+    ));
++    engine.apply_options(&CoreOptions {
++        delay_test_timeout: 700,
++        ..CoreOptions::default()
++    });
++    let started = tokio::time::Instant::now();
++    assert_eq!(engine.test_delay("DIRECT", &url, 0).await.value, -1);
++    assert_eq!(started.elapsed(), Duration::from_millis(700));
++    engine.shutdown().await;
 +}
++
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn repeated_applies_release_the_runtimes_they_replace() {
+     let home = tempfile::tempdir().unwrap();
 diff --git a/crates/group/src/tests/delays.rs b/crates/group/src/tests/delays.rs
-index a028205..eb575c7 100644
+index a028205..461b7ee 100644
 --- a/crates/group/src/tests/delays.rs
 +++ b/crates/group/src/tests/delays.rs
 @@ -56,6 +56,96 @@ async fn a_timeout_is_minus_one_and_a_failure_minus_two() {
@@ -1252,11 +1283,170 @@ index a028205..eb575c7 100644
  #[tokio::test(start_paused = true)]
  async fn an_unknown_node_fails_at_once_with_no_event() {
      let rig = Rig::new(CONFIG);
+@@ -66,14 +156,23 @@ async fn an_unknown_node_fails_at_once_with_no_event() {
+ }
+ 
+ #[tokio::test(start_paused = true)]
+-async fn the_longest_configured_timeout_beats_the_requested_one() {
++async fn manual_timeouts_ignore_the_health_check_timeout() {
+     let rig = Rig::new(&url_test(", timeout: 8000"));
+     rig.book.get("a").set_delay(6_000);
+-    let result = rig
+-        .out
+-        .test_delay("a", TEST_URL, Duration::from_secs(2))
+-        .await;
+-    assert_eq!(result.value, 6_000);
++    for (timeout, expected) in [(2, -1), (0, -1), (7, 6_000)] {
++        let result = rig
++            .out
++            .test_delay("a", TEST_URL, Duration::from_secs(timeout))
++            .await;
++        assert_eq!(result.value, expected, "timeout: {timeout}s");
++    }
++
++    rig.book.get("a").set_delay(6_500);
++    let group = rig.out.group("u").unwrap();
++    let check = group.checks().next().unwrap();
++    check.check(&rig.out).await;
++    let node = rig.out.node("a").unwrap();
++    assert_eq!(node.health().last_delay_for(TEST_URL), 6_500);
+ }
+ 
+ #[tokio::test(start_paused = true)]
+@@ -92,14 +191,83 @@ async fn the_probe_carries_gos_default_headers() {
+ #[tokio::test(start_paused = true)]
+ async fn unified_delay_times_the_second_request_on_the_same_connection() {
+     let rig = Rig::new(CONFIG);
+-    rig.test("a").await;
+-    assert_eq!(rig.book.get("a").requests.load(Ordering::SeqCst), 1);
++    let node = rig.out.node("a").unwrap();
++    let behavior = rig.book.get("a");
++    behavior.set_delay(100);
++    *lock(&behavior.replies) = vec![
++        (Duration::from_millis(40), Some(500)),
++        (Duration::from_millis(25), Some(204)),
++    ];
++    let expected = StatusRanges::parse("204").unwrap();
++    let timeout = Duration::from_secs(1);
++    let cold = rig
++        .out
++        .url_test_node(&node, TEST_URL, &expected, timeout)
++        .await;
++    assert_eq!(cold.value(), 140);
++    assert!(!node.health().alive_for(TEST_URL));
++    assert_eq!(behavior.requests.load(Ordering::SeqCst), 1);
++
+     rig.defaults.unified.store(true, Ordering::SeqCst);
+-    rig.test("a").await;
+-    assert_eq!(rig.book.get("a").requests.load(Ordering::SeqCst), 3);
++    let warm = rig
++        .out
++        .url_test_node(&node, TEST_URL, &expected, timeout)
++        .await;
++    assert_eq!(warm.value(), 25);
++    assert_eq!(node.health().last_delay_for(TEST_URL), 25);
++    assert_eq!(behavior.requests.load(Ordering::SeqCst), 3);
+     assert_eq!(connects(&rig, "a"), 2);
+ }
+ 
++#[tokio::test(start_paused = true)]
++async fn a_failed_second_head_keeps_the_first_sample_and_status() {
++    let rig = Rig::new(CONFIG);
++    rig.defaults.unified.store(true, Ordering::SeqCst);
++    let behavior = rig.book.get("a");
++    behavior.set_delay(100);
++    *lock(&behavior.replies) = vec![
++        (Duration::from_millis(40), Some(204)),
++        (Duration::from_millis(65), None),
++    ];
++    let node = rig.out.node("a").unwrap();
++    let expected = StatusRanges::parse("204").unwrap();
++    let started = tokio::time::Instant::now();
++    let outcome = rig
++        .out
++        .url_test_node(&node, TEST_URL, &expected, Duration::from_secs(1))
++        .await;
++    assert_eq!(started.elapsed(), Duration::from_millis(205));
++    assert_eq!(outcome.value(), 140);
++    assert_eq!(node.health().last_delay_for(TEST_URL), 140);
++    assert_eq!(rig.events.delays(), [("a".into(), TEST_URL.into(), 140)]);
++    assert_eq!(behavior.requests.load(Ordering::SeqCst), 2);
++}
++
++#[tokio::test(start_paused = true)]
++async fn a_second_head_uses_only_the_time_left_and_keeps_the_first_sample_on_timeout() {
++    let rig = Rig::new(CONFIG);
++    rig.defaults.unified.store(true, Ordering::SeqCst);
++    let behavior = rig.book.get("a");
++    behavior.set_delay(100);
++    *lock(&behavior.replies) = vec![
++        (Duration::from_millis(40), Some(204)),
++        (Duration::from_millis(150), Some(500)),
++    ];
++    let node = rig.out.node("a").unwrap();
++    let expected = StatusRanges::parse("204").unwrap();
++    let timeout = Duration::from_millis(200);
++    let started = tokio::time::Instant::now();
++    let outcome = rig
++        .out
++        .url_test_node(&node, TEST_URL, &expected, timeout)
++        .await;
++    assert_eq!(started.elapsed(), timeout);
++    assert_eq!(outcome.value(), 140);
++    assert_eq!(node.health().last_delay_for(TEST_URL), 140);
++    assert_eq!(rig.events.delays(), [("a".into(), TEST_URL.into(), 140)]);
++    assert_eq!(behavior.requests.load(Ordering::SeqCst), 2);
++}
++
+ #[tokio::test(start_paused = true)]
+ async fn an_unexpected_status_leaves_the_node_dead_for_that_url_only() {
+     let rig = Rig::new(CONFIG);
 diff --git a/crates/group/src/tests/mod.rs b/crates/group/src/tests/mod.rs
-index dcbd380..58431fe 100644
+index dcbd380..d3900c4 100644
 --- a/crates/group/src/tests/mod.rs
 +++ b/crates/group/src/tests/mod.rs
-@@ -393,6 +393,17 @@ impl Rig {
+@@ -41,6 +41,7 @@ pub struct Behavior {
+     pub connects: AtomicUsize,
+     pub requests: AtomicUsize,
+     pub last_request: Mutex<String>,
++    pub replies: Mutex<Vec<(Duration, Option<u16>)>>,
+     pub dialer: Mutex<Option<String>>,
+ }
+ 
+@@ -53,6 +54,7 @@ impl Default for Behavior {
+             connects: AtomicUsize::new(0),
+             requests: AtomicUsize::new(0),
+             last_request: Mutex::new(String::new()),
++            replies: Mutex::new(Vec::new()),
+             dialer: Mutex::new(None),
+         }
+     }
+@@ -127,6 +129,7 @@ impl Outbound for FakeNode {
+         tokio::spawn(async move {
+             let mut buf = vec![0u8; 2048];
+             let mut seen = Vec::new();
++            let mut request_index = 0;
+             loop {
+                 match server.read(&mut buf).await {
+                     Ok(0) | Err(_) => return,
+@@ -137,7 +140,15 @@ impl Outbound for FakeNode {
+                         String::from_utf8_lossy(&seen[..end + 4]).into_owned();
+                     seen.drain(..end + 4);
+                     behavior.requests.fetch_add(1, Ordering::SeqCst);
+-                    let status = behavior.status.load(Ordering::SeqCst);
++                    let scripted = lock(&behavior.replies).get(request_index).copied();
++                    request_index += 1;
++                    let status = if let Some((delay, status)) = scripted {
++                        tokio::time::sleep(delay).await;
++                        let Some(status) = status else { return };
++                        status
++                    } else {
++                        behavior.status.load(Ordering::SeqCst)
++                    };
+                     let reply = format!("HTTP/1.1 {status} X\r\nContent-Length: 0\r\n\r\n");
+                     if server.write_all(reply.as_bytes()).await.is_err() {
+                         return;
+@@ -393,6 +404,17 @@ impl Rig {
          store: Arc<SelectionStore>,
          keep: Option<&Rig>,
          tasks: concord_common::Tasks,
@@ -1274,7 +1464,7 @@ index dcbd380..58431fe 100644
      ) -> Result<Rig, crate::GroupError> {
          let dir = tempfile::tempdir().unwrap();
          let home = Arc::new(HomeDir::new(dir.path()));
-@@ -406,7 +417,7 @@ impl Rig {
+@@ -406,7 +428,7 @@ impl Rig {
              selections: store.clone(),
              env: Arc::new(move |nodes| DialEnv {
                  sockets: Arc::new(NoSockets),
@@ -1283,7 +1473,7 @@ index dcbd380..58431fe 100644
                  nodes,
                  events: env_events.clone(),
                  sock_opts: SockOpts::default(),
-@@ -419,7 +430,7 @@ impl Rig {
+@@ -419,7 +441,7 @@ impl Rig {
              options: defaults.clone(),
              home: home.clone(),
              trust: TrustStore::new(b"", Vec::new()),
@@ -1293,7 +1483,7 @@ index dcbd380..58431fe 100644
          };
          let out = Outbounds::build(&mut profile.clone(), deps)?;
 diff --git a/crates/group/src/urltest.rs b/crates/group/src/urltest.rs
-index 77f4eeb..f5568a0 100644
+index 77f4eeb..fa2a220 100644
 --- a/crates/group/src/urltest.rs
 +++ b/crates/group/src/urltest.rs
 @@ -1,3 +1,4 @@
@@ -1301,7 +1491,7 @@ index 77f4eeb..f5568a0 100644
  use std::sync::atomic::Ordering;
  use std::sync::{Arc, Mutex, PoisonError};
  use std::time::Duration;
-@@ -5,7 +6,10 @@ use std::time::Duration;
+@@ -5,9 +6,12 @@ use std::time::Duration;
  use ::http::Method;
  use bytes::Bytes;
  use concord_common::sync::lock;
@@ -1311,9 +1501,23 @@ index 77f4eeb..f5568a0 100644
 +    OutboundKind,
 +};
  use futures_util::stream::{self, StreamExt};
- use tokio::time::Instant;
+-use tokio::time::Instant;
++use tokio::time::{Instant, timeout_at};
  
-@@ -25,6 +29,60 @@ fn head_headers() -> [(String, String); 1] {
+ use crate::check::Check;
+ use crate::group::Touch;
+@@ -20,11 +24,71 @@ use crate::smart::answered;
+ const ROUND_CONCURRENCY: usize = 10;
+ const HEAD_LIMIT: usize = 10 << 20;
+ 
++fn elapsed_millis(started: Instant) -> u16 {
++    u16::try_from(started.elapsed().as_millis())
++        .unwrap_or(u16::MAX)
++        .max(1)
++}
++
+ /// What Go's http.Client adds to a HEAD request on its own.
+ fn head_headers() -> [(String, String); 1] {
      [("user-agent".into(), "Go-http-client/1.1".into())]
  }
  
@@ -1336,7 +1540,7 @@ index 77f4eeb..f5568a0 100644
 +    stage: ProbeStage,
 +    leaf_kind: Option<OutboundKind>,
 +    timing: ConnTiming,
-+    dial_timed_out: bool,
++    timed_out: bool,
 +}
 +
 +impl ProbeTrace {
@@ -1374,7 +1578,7 @@ index 77f4eeb..f5568a0 100644
  impl Outbounds {
      pub(crate) async fn url_test_node(
          &self,
-@@ -33,12 +91,25 @@ impl Outbounds {
+@@ -33,12 +97,22 @@ impl Outbounds {
          expected: &StatusRanges,
          timeout: Duration,
      ) -> Outcome {
@@ -1384,40 +1588,78 @@ index 77f4eeb..f5568a0 100644
 +            stage: ProbeStage::ParseUrl,
 +            leaf_kind: None,
 +            timing: ConnTiming::start(),
-+            dial_timed_out: false,
++            timed_out: false,
 +        };
-+        let tested = tokio::time::timeout(
-+            timeout,
-+            self.probe(node, url, expected, timeout, &mut trace),
-+        )
-+        .await;
-+        let timed_out = tested.is_err() || trace.dial_timed_out;
++        let deadline = Instant::now() + timeout;
++        let tested = self.probe(node, url, expected, deadline, &mut trace).await;
          let (delay, failed, satisfied) = match tested {
-             Ok(Ok((delay, satisfied))) => (delay, false, satisfied),
-             _ => (0, true, false),
+-            Ok(Ok((delay, satisfied))) => (delay, false, satisfied),
+-            _ => (0, true, false),
++            Ok((delay, satisfied)) => (delay, false, satisfied),
++            Err(()) => (0, true, false),
          };
++        let timed_out = trace.timed_out;
 +        if failed || !satisfied {
 +            trace.log_failure(timed_out);
 +        }
          node.health()
              .record(url, delay, failed, satisfied, &self.shared.health_epoch);
          let outcome = Outcome::from_hook(delay, timed_out);
-@@ -58,10 +129,12 @@ impl Outbounds {
+@@ -57,11 +131,49 @@ impl Outbounds {
+         node: &Node,
          url: &str,
          expected: &StatusRanges,
-         timeout: Duration,
+-        timeout: Duration,
 -    ) -> Result<(u16, bool), String> {
 -        let target = Target::parse(url).map_err(|err| err.to_string())?;
++        deadline: Instant,
 +        trace: &mut ProbeTrace,
 +    ) -> Result<(u16, bool), ()> {
-+        let target = Target::parse(url).map_err(|_| ())?;
          let unified = self.shared.defaults.unified_delay();
-         let mut started = Instant::now();
+-        let mut started = Instant::now();
++        let first = timeout_at(deadline, self.first_head(node, url, deadline, trace)).await;
++        let (mut connection, mut delay, mut status) = match first {
++            Ok(result) => result?,
++            Err(_) => {
++                trace.timed_out = true;
++                return Err(());
++            }
++        };
++        if unified {
++            trace.stage = ProbeStage::SecondHead;
++            let second = Instant::now();
++            match timeout_at(
++                deadline,
++                connection.send(Method::HEAD, &head_headers(), Bytes::new(), HEAD_LIMIT),
++            )
++            .await
++            {
++                Ok(Ok(response)) => {
++                    delay = elapsed_millis(second);
++                    status = response.status;
++                }
++                Ok(Err(_)) => trace.log_failure(false),
++                Err(_) => trace.log_failure(true),
++            }
++        }
++        trace.stage = ProbeStage::HttpStatus;
++        Ok((delay, expected.accepts(status)))
++    }
++
++    async fn first_head(
++        &self,
++        node: &Node,
++        url: &str,
++        deadline: Instant,
++        trace: &mut ProbeTrace,
++    ) -> Result<(http::Connection, u16, u16), ()> {
++        let target = Target::parse(url).map_err(|_| ())?;
++        let started = Instant::now();
 +        trace.stage = ProbeStage::SelectRoute;
          let dst = target.address();
          let flow = dummy_flow(dst.clone(), Network::Tcp);
          let (leaf, chain) = match self.walk(node.clone(), &flow, dst.domain(), Touch::Yes) {
-@@ -70,33 +143,50 @@ impl Outbounds {
+@@ -70,66 +182,51 @@ impl Outbounds {
                  let chain = vec![leaf.info().name.clone()].into();
                  (leaf, chain)
              }
@@ -1433,12 +1675,12 @@ index 77f4eeb..f5568a0 100644
          let kind = leaf.info().kind;
 +        trace.leaf_kind = Some(kind);
 +        trace.stage = ProbeStage::OutboundDial;
-+        let cx = DialCx::new(&env, Initiator::Other, Some(started + timeout))
-+            .with_trace(Some(&trace.timing));
++        let cx =
++            DialCx::new(&env, Initiator::Other, Some(deadline)).with_trace(Some(&trace.timing));
          let io = match leaf.connect(&cx, &dst).await {
              Ok(io) => self.watch_first_write(&chain, kind, io),
              Err(err) => {
-+                trace.dial_timed_out = err.kind() == io::ErrorKind::TimedOut;
++                trace.timed_out = err.kind() == io::ErrorKind::TimedOut;
 +                trace.stage = trace.dial_stage(Some(&err));
                  self.note_dial_failed(&chain, kind, Network::Tcp, &err);
 -                return Err(err.to_string());
@@ -1468,17 +1710,17 @@ index 77f4eeb..f5568a0 100644
              .send(Method::HEAD, &head_headers(), Bytes::new(), HEAD_LIMIT)
              .await
 -            .map_err(|err| err.to_string())?;
-+            .map_err(|_| ())?;
-         let mut status = first.status;
-         if unified {
-+            trace.stage = ProbeStage::SecondHead;
-             let second = Instant::now();
-             match connection
-                 .send(Method::HEAD, &head_headers(), Bytes::new(), HEAD_LIMIT)
-@@ -106,15 +196,10 @@ impl Outbounds {
-                     status = response.status;
-                     started = second;
-                 }
+-        let mut status = first.status;
+-        if unified {
+-            let second = Instant::now();
+-            match connection
+-                .send(Method::HEAD, &head_headers(), Bytes::new(), HEAD_LIMIT)
+-                .await
+-            {
+-                Ok(response) => {
+-                    status = response.status;
+-                    started = second;
+-                }
 -                Err(err) if url.starts_with("http://") => {
 -                    tracing::warn!(
 -                        "{} failed to get the second response from {url}: {err}; HTTPS is more reliable for health checks",
@@ -1486,13 +1728,48 @@ index 77f4eeb..f5568a0 100644
 -                    );
 -                }
 -                Err(_) => {}
-+                Err(_) => trace.log_failure(false),
-             }
-         }
-+        trace.stage = ProbeStage::HttpStatus;
-         let millis = started.elapsed().as_millis().min(u128::from(u16::MAX));
-         let delay = u16::try_from(millis).unwrap_or(u16::MAX).max(1);
-         Ok((delay, expected.accepts(status)))
+-            }
+-        }
+-        let millis = started.elapsed().as_millis().min(u128::from(u16::MAX));
+-        let delay = u16::try_from(millis).unwrap_or(u16::MAX).max(1);
+-        Ok((delay, expected.accepts(status)))
+-    }
+-
+-    /// The longest wins, so no scheduled check passes a node the manual test fails.
+-    fn configured_timeout(&self, name: &str, url: &str) -> Option<Duration> {
+-        self.checks()
+-            .iter()
+-            .filter(|check| check.covers(name))
+-            .filter_map(|check| check.timeout_for(url))
+-            .max()
++            .map_err(|_| ())?;
++        Ok((connection, elapsed_millis(started), first.status))
+     }
+ 
+-    /// `None` means no slot came free in time, which says nothing about the node.
++    /// A zero timeout uses the current runtime default.
+     pub async fn test_delay(&self, name: &str, url: &str, timeout: Duration) -> DelayResult {
+         self.test_delay_expecting(name, url, &StatusRanges::default(), timeout)
+             .await
+@@ -157,13 +254,11 @@ impl Outbounds {
+             self.report_missing(name);
+             return result;
+         };
+-        let timeout = self
+-            .configured_timeout(name, &url)
+-            .unwrap_or(if timeout.is_zero() {
+-                self.shared.default_timeout()
+-            } else {
+-                timeout
+-            });
++        let timeout = if timeout.is_zero() {
++            self.shared.default_timeout()
++        } else {
++            timeout
++        };
+         let outcome = self.url_test_node(&node, &url, expected, timeout).await;
+         self.shared.request_refresh();
+         result.value = outcome.value();
 diff --git a/crates/proxy/Cargo.toml b/crates/proxy/Cargo.toml
 index 3bdedff..48c2c67 100644
 --- a/crates/proxy/Cargo.toml
@@ -2311,10 +2588,10 @@ index 30e0168..17100e3 100644
  mod testing;
 diff --git a/crates/proxy/src/ninja/core.rs b/crates/proxy/src/ninja/core.rs
 new file mode 100644
-index 0000000..4ac2901
+index 0000000..c256178
 --- /dev/null
 +++ b/crates/proxy/src/ninja/core.rs
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,227 @@
 +use std::io;
 +use std::sync::Arc;
 +use std::time::UNIX_EPOCH;
@@ -2491,6 +2768,8 @@ index 0000000..4ac2901
 +}
 +
 +impl Decode for CoreRead {
++    const LAYER: &'static str = "core";
++
 +    fn salt(&mut self, data: &[u8]) -> io::Result<()> {
 +        self.salt
 +            .get_mut(..data.len())
@@ -2505,7 +2784,14 @@ index 0000000..4ac2901
 +    }
 +
 +    fn open_header(&mut self, data: &mut [u8], first: bool) -> io::Result<Lengths> {
-+        let plain = self.cipher()?.open(data)?;
++        let plain = self.cipher()?.open(
++            data,
++            if first {
++                "core response header authentication failed"
++            } else {
++                "core chunk header authentication failed"
++            },
++        )?;
 +        if first {
 +            if plain.first() != Some(&2) {
 +                return Err(invalid("invalid response role"));
@@ -2528,15 +2814,17 @@ index 0000000..4ac2901
 +    }
 +
 +    fn open_body(&mut self, data: &mut [u8]) -> io::Result<()> {
-+        self.cipher()?.open(data).map(|_| ())
++        self.cipher()?
++            .open(data, "core record body authentication failed")
++            .map(|_| ())
 +    }
 +}
 diff --git a/crates/proxy/src/ninja/crypto.rs b/crates/proxy/src/ninja/crypto.rs
 new file mode 100644
-index 0000000..610f65a
+index 0000000..d4032a6
 --- /dev/null
 +++ b/crates/proxy/src/ninja/crypto.rs
-@@ -0,0 +1,221 @@
+@@ -0,0 +1,225 @@
 +use std::io;
 +
 +use aes::cipher::{Block, BlockEncrypt, KeyInit};
@@ -2628,12 +2916,16 @@ index 0000000..610f65a
 +        Ok(())
 +    }
 +
-+    pub(super) fn open<'a>(&mut self, in_out: &'a mut [u8]) -> io::Result<&'a [u8]> {
++    pub(super) fn open<'a>(
++        &mut self,
++        in_out: &'a mut [u8],
++        auth_error: &'static str,
++    ) -> io::Result<&'a [u8]> {
 +        let nonce = self.next()?;
 +        self.key
 +            .open_in_place(nonce, Aad::empty(), in_out)
 +            .map(|plain| &*plain)
-+            .map_err(|_| invalid("record authentication failed"))
++            .map_err(|_| invalid(auth_error))
 +    }
 +}
 +
@@ -2926,10 +3218,10 @@ index 0000000..4dee342
 +mod tests;
 diff --git a/crates/proxy/src/ninja/pass.rs b/crates/proxy/src/ninja/pass.rs
 new file mode 100644
-index 0000000..98a3d5c
+index 0000000..80c296f
 --- /dev/null
 +++ b/crates/proxy/src/ninja/pass.rs
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,165 @@
 +use std::io;
 +use std::sync::Arc;
 +
@@ -3063,6 +3355,8 @@ index 0000000..98a3d5c
 +}
 +
 +impl Decode for PassRead {
++    const LAYER: &'static str = "Pass";
++
 +    fn salt(&mut self, data: &[u8]) -> io::Result<()> {
 +        let salt = data.try_into().map_err(|_| invalid("Pass salt length"))?;
 +        self.state = Some(State::new(&self.keys, salt)?);
@@ -3077,7 +3371,7 @@ index 0000000..98a3d5c
 +        let state = self.state()?;
 +        let mut plain = state
 +            .cipher
-+            .open(data)?
++            .open(data, "Pass header authentication failed")?
 +            .try_into()
 +            .map_err(|_| invalid("Pass header length"))?;
 +        mask_header(&mut state.mask, &mut plain);
@@ -3087,15 +3381,18 @@ index 0000000..98a3d5c
 +    }
 +
 +    fn open_body(&mut self, data: &mut [u8]) -> io::Result<()> {
-+        self.state()?.cipher.open(data).map(|_| ())
++        self.state()?
++            .cipher
++            .open(data, "Pass body authentication failed")
++            .map(|_| ())
 +    }
 +}
 diff --git a/crates/proxy/src/ninja/record.rs b/crates/proxy/src/ninja/record.rs
 new file mode 100644
-index 0000000..5bcbb3d
+index 0000000..8717ba2
 --- /dev/null
 +++ b/crates/proxy/src/ninja/record.rs
-@@ -0,0 +1,284 @@
+@@ -0,0 +1,291 @@
 +use std::io;
 +use std::pin::Pin;
 +use std::task::{Context, Poll, ready};
@@ -3148,6 +3445,8 @@ index 0000000..5bcbb3d
 +}
 +
 +pub(super) trait Decode: Send + Unpin + 'static {
++    const LAYER: &'static str;
++
 +    fn salt(&mut self, data: &[u8]) -> io::Result<()>;
 +    fn header_len(&self, first: bool) -> usize;
 +    fn open_header(&mut self, data: &mut [u8], first: bool) -> io::Result<Lengths>;
@@ -3252,17 +3551,22 @@ index 0000000..5bcbb3d
 +                    budget.made_progress();
 +                    if n == 0 {
 +                        if self.filled == 0
-+                            && matches!(
-+                                self.phase,
-+                                ReadPhase::Salt | ReadPhase::Header { first: false }
-+                            )
++                            && matches!(self.phase, ReadPhase::Header { first: false })
 +                        {
 +                            self.phase = ReadPhase::Eof;
 +                            return Poll::Ready(Ok(()));
 +                        }
++                        let detail = match self.phase {
++                            ReadPhase::Salt if self.filled == 0 => {
++                                "peer closed before response salt"
++                            }
++                            ReadPhase::Salt => "truncated response salt",
++                            ReadPhase::Header { .. } => "truncated record header",
++                            _ => "truncated record body",
++                        };
 +                        return Poll::Ready(Err(io::Error::new(
 +                            io::ErrorKind::UnexpectedEof,
-+                            "ninja: truncated record",
++                            format!("ninja: {} {detail}", D::LAYER),
 +                        )));
 +                    }
 +                    self.filled += n;
@@ -3382,10 +3686,10 @@ index 0000000..5bcbb3d
 +}
 diff --git a/crates/proxy/src/ninja/tests.rs b/crates/proxy/src/ninja/tests.rs
 new file mode 100644
-index 0000000..c66d2a5
+index 0000000..829097e
 --- /dev/null
 +++ b/crates/proxy/src/ninja/tests.rs
-@@ -0,0 +1,424 @@
+@@ -0,0 +1,405 @@
 +#![allow(clippy::unwrap_used, reason = "protocol fixture assertions")]
 +
 +use concord_config::proxy::{NinjaMethod, NinjaPaddingMode, NinjaPassOpts};
@@ -3471,13 +3775,23 @@ index 0000000..c66d2a5
 +        let mut hdr = [0; CHUNK_LEN + TAG_LEN];
 +        while io.read(&mut hdr[..1]).await.unwrap() != 0 {
 +            io.read_exact(&mut hdr[1..]).await.unwrap();
-+            let mut plain: [u8; CHUNK_LEN] = cipher.open(&mut hdr).unwrap().try_into().unwrap();
++            let mut plain: [u8; CHUNK_LEN] = cipher
++                .open(&mut hdr, "fixture authentication failed")
++                .unwrap()
++                .try_into()
++                .unwrap();
 +            mask_header(&mut mask, &mut plain);
 +            let len = word(&plain, 0).unwrap();
 +            let pad = word(&plain, 2).unwrap();
 +            assert!(len + pad <= MAX_BODY);
 +            let mut bytes = exact(&mut io, len + pad + TAG_LEN).await;
-+            let payload = part(cipher.open(&mut bytes).unwrap(), len).unwrap();
++            let payload = part(
++                cipher
++                    .open(&mut bytes, "fixture authentication failed")
++                    .unwrap(),
++                len,
++            )
++            .unwrap();
 +            if record_sizes.is_empty() {
 +                assert_eq!(&payload[..TOKEN_LEN], pass.token);
 +                assert_eq!(payload[TOKEN_LEN], 1);
@@ -3499,23 +3813,30 @@ index 0000000..c66d2a5
 +    keys.authenticate(&salt, &token).unwrap();
 +    let mut c = keys.cipher(&salt).unwrap();
 +    let mut meta = exact(&mut input, 12 + TAG_LEN).await;
-+    let plain = c.open(&mut meta).unwrap();
++    let plain = c.open(&mut meta, "fixture authentication failed").unwrap();
 +    assert_eq!(&plain[..2], [0, 1]);
 +    let mut body = exact(&mut input, word(plain, 10).unwrap() + TAG_LEN).await;
-+    let plain = c.open(&mut body).unwrap();
++    let plain = c.open(&mut body, "fixture authentication failed").unwrap();
 +    let (addr, used) = SOCKS.parse(plain).unwrap().unwrap();
 +    assert_eq!(addr.port(), 443);
++    assert!(matches!(addr.domain(), Some(TARGET) | None));
 +    let pad = word(plain, used).unwrap();
 +    assert!((64..=320).contains(&pad));
 +    let mut payload = plain[used + 2 + pad..].to_vec();
 +    while !input.is_empty() {
 +        let mut hdr = exact(&mut input, CHUNK_LEN + TAG_LEN).await;
-+        let plain = c.open(&mut hdr).unwrap();
++        let plain = c.open(&mut hdr, "fixture authentication failed").unwrap();
 +        let total = word(plain, 0).unwrap();
 +        let pad = word(plain, 2).unwrap();
 +        let mut body = exact(&mut input, total + TAG_LEN).await;
 +        assert!(total - pad <= 0x3fff);
-+        payload.extend_from_slice(part(c.open(&mut body).unwrap(), total - pad).unwrap());
++        payload.extend_from_slice(
++            part(
++                c.open(&mut body, "fixture authentication failed").unwrap(),
++                total - pad,
++            )
++            .unwrap(),
++        );
 +    }
 +    (payload, record_sizes)
 +}
@@ -3749,67 +4070,31 @@ index 0000000..c66d2a5
 +}
 +
 +#[tokio::test]
-+async fn ninja_outbound_tcp_tls_pass_uses_the_local_native_link() {
-+    use concord_common::Initiator;
-+    use concord_config::{ProxyParse, parse_proxy};
-+    use concord_tls::TrustStore;
-+    use serde_json::json;
-+    use tokio::net::TcpListener;
-+
++async fn ninja_core_requires_an_authenticated_first_response_before_eof() {
 +    bounded(async {
-+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-+        let port = listener.local_addr().unwrap().port();
-+        let cert = rcgen::generate_simple_self_signed(vec!["relay.example.test".into()]).unwrap();
-+        let cert_der = cert.cert.der().clone();
-+        let private_key = rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
-+        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
-+            .with_safe_default_protocol_versions().unwrap().with_no_client_auth()
-+            .with_single_cert(vec![cert_der.clone()], private_key.into()).unwrap();
-+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
-+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
-+        let node = json!({"name":"fixture", "type":"ninja", "server":"127.0.0.1", "port":port,
-+            "method":"aes-128-gcm", "password":"test-main", "node_password":"test-node", "tls":true,
-+            "network":"tcp", "servername":"relay.example.test", "udp":true, "pass":true,
-+            "pass-opts":{"password":"test-pass", "padding_mode":"min", "padding_min":5},
-+            "ws-opts":{"path":"/should-not-be-used"}});
-+        let ProxyParse::Ok(def) = parse_proxy(node.as_object().unwrap(), &Default::default()).unwrap() else {
-+            panic!("Ninja fixture was quarantined");
-+        };
-+        let ctx = BuildCtx::new(TrustStore::new(b"", vec![cert_der]));
-+        let outbound = crate::build_outbound(&def, &ctx).unwrap();
-+        assert!(!outbound.info().udp);
-+        assert_eq!(outbound.info().kind.wire_name(), "Ninja");
-+        let env = crate::testing::test_env();
-+        let cx = DialCx::new(&env, Initiator::Proxy, None);
-+        let dst = Address::new(TARGET, 443);
-+        assert!(matches!(outbound.associate(&cx, &dst).await, Err(err) if err.kind() == io::ErrorKind::Unsupported));
-+        let server = async {
-+            let (raw, _) = listener.accept().await.unwrap();
-+            let mut tls = acceptor.accept(raw).await.unwrap();
-+            assert_eq!(tls.get_ref().1.server_name(), Some("relay.example.test"));
-+            assert_eq!(tls.get_ref().1.alpn_protocol(), Some(&b"http/1.1"[..]));
-+            let method = NinjaMethod::Aes128Gcm;
-+            let (payload, frames) =
-+                request_records(&mut tls, keys(method), Some(pass(method, "test-pass").0), Some(1)).await;
-+            assert_eq!(payload, b"loopback only");
-+            assert_eq!(frames.len(), 1);
-+            let (_, reply) = vector();
-+            tls.write_all(&reply).await.unwrap();
-+            tls.flush().await.unwrap();
-+            tls.shutdown().await.unwrap();
-+        };
-+        let client = async {
-+            let mut stream = outbound.connect(&cx, &dst).await.unwrap();
-+            stream.write_all(b"loopback only").await.unwrap();
-+            stream.flush().await.unwrap();
-+            let mut reply = [0; 17];
-+            stream.read_exact(&mut reply).await.unwrap();
-+            assert_eq!(&reply, b"go down then down");
-+            stream.shutdown().await.unwrap();
-+        };
-+        tokio::join!(server, client);
-+    }).await;
++        let keys = keys(NinjaMethod::Aes128Gcm);
++        for (wire, expected) in [
++            (Vec::new(), Some("ninja: core peer closed before response salt")),
++            (response(&keys, &keys, 2, 0, 0, b""), None),
++        ] {
++            let (raw, mut peer) = duplex(4096);
++            let mut client = wrap(Box::new(raw), keys.clone(), None, clock(), dest(TARGET));
++            peer.write_all(&wire).await.unwrap();
++            peer.shutdown().await.unwrap();
++            let result = client.read(&mut [0]).await;
++            if let Some(message) = expected {
++                let err = result.unwrap_err();
++                assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
++                assert_eq!(err.to_string(), message);
++            } else {
++                assert_eq!(result.unwrap(), 0);
++            }
++        }
++    })
++    .await;
 +}
++
++mod relay;
 diff --git a/crates/proxy/src/node.rs b/crates/proxy/src/node.rs
 index 379548d..189b8fa 100644
 --- a/crates/proxy/src/node.rs
@@ -5274,3 +5559,213 @@ index fe4f91c..730e093 100644
  fn-lines crates/config/src/share_link/decode.rs::decode_vmess 172
  fn-lines crates/config/src/share_link/decode.rs::v_share_link 148
  fn-lines crates/dns/src/build.rs::Resolver::new 149
+diff --git a/crates/config/tests/x365_legacy.rs b/crates/config/tests/x365_legacy.rs
+new file mode 100644
+index 0000000..fe82972
+--- /dev/null
++++ b/crates/config/tests/x365_legacy.rs
+@@ -0,0 +1,44 @@
++use concord_config::proxy::{ProxyKind, Transport};
++use concord_config::{Capabilities, ProxyParse, parse_proxy};
++use serde_json::json;
++
++const UUID: &str = "01234567-89ab-4cde-8123-456789abcdef";
++
++fn example(kind: &str, uuid: &str, caps: &Capabilities) -> ProxyParse {
++    let proxy = json!({
++        "name": "example", "type": kind, "server": "relay.example.test", "port": 443,
++        "uuid": uuid, "network": "xhttp", "tls": true,
++        "xhttp-opts": {"host": "edge.example.test", "path": "/fixture", "mode": "stream-one"},
++    });
++    parse_proxy(proxy.as_object().unwrap(), caps).unwrap()
++}
++
++#[test]
++fn pre1_vless_marker_keeps_xhttp_and_selects_the_private_outbound() {
++    let caps = Capabilities::full();
++    let marked = format!("{UUID}#X365");
++    for (kind, uuid, legacy) in [("vless", marked.as_str(), true), ("x365", UUID, false)] {
++        let ProxyParse::Ok(def) = example(kind, uuid, &caps) else {
++            panic!("x365 is supported");
++        };
++        let ProxyKind::X365(opts) = def.kind else {
++            panic!("expected x365");
++        };
++        assert_eq!(opts.uuid, UUID);
++        assert_eq!(opts.legacy_vless, legacy);
++        assert!(matches!(opts.transport, Transport::Xhttp(_)));
++    }
++    let ProxyParse::Ok(def) = example("vless", UUID, &caps) else {
++        panic!("VLESS is supported");
++    };
++    assert!(
++        matches!(def.kind, ProxyKind::Vless(opts) if matches!(opts.transport, Transport::Xhttp(_)))
++    );
++
++    let mut limited = caps;
++    limited.proxy_types.retain(|kind| *kind != "x365");
++    assert!(matches!(
++        example("vless", &marked, &limited),
++        ProxyParse::Quarantined { reason, .. } if reason.contains("x365")
++    ));
++}
+diff --git a/crates/proxy/src/ninja/tests/relay.rs b/crates/proxy/src/ninja/tests/relay.rs
+new file mode 100644
+index 0000000..92ac7d4
+--- /dev/null
++++ b/crates/proxy/src/ninja/tests/relay.rs
+@@ -0,0 +1,154 @@
++use concord_common::{ConnEnd, ConnStep, ConnTiming, EndReason, Initiator};
++use concord_config::{ProxyParse, parse_proxy};
++use concord_net::{Meter, RelayEnd, relay};
++use concord_tls::TrustStore;
++use serde_json::json;
++use tokio::net::TcpListener;
++use tokio_util::sync::CancellationToken;
++
++use super::*;
++
++const UPLOAD: &[u8] = b"loopback only";
++const DOWNLOAD: &[u8] = b"go down then down";
++
++struct TestMeter;
++
++impl Meter for TestMeter {
++    fn on_upload(&self, _: u64) {}
++    fn on_download(&self, _: u64) {}
++}
++
++fn tls_server() -> (tokio_rustls::TlsAcceptor, Arc<TrustStore>) {
++    let cert = rcgen::generate_simple_self_signed(vec!["relay.example.test".into()]).unwrap();
++    let cert_der = cert.cert.der().clone();
++    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
++    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
++        rustls::crypto::aws_lc_rs::default_provider(),
++    ))
++    .with_safe_default_protocol_versions()
++    .unwrap()
++    .with_no_client_auth()
++    .with_single_cert(vec![cert_der.clone()], key.into())
++    .unwrap();
++    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
++    (
++        tokio_rustls::TlsAcceptor::from(Arc::new(config)),
++        TrustStore::new(b"", vec![cert_der]),
++    )
++}
++
++async fn run_relay(browser: bool, reply: &[u8], error: Option<&str>) {
++    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let port = listener.local_addr().unwrap().port();
++    let (acceptor, trust) = tls_server();
++    let fingerprint = if browser { "chrome" } else { "golang" };
++    let node = json!({"name":"fixture", "type":"ninja", "server":"127.0.0.1", "port":port,
++        "method":"aes-128-gcm", "password":"test-main", "node_password":"test-node", "tls":true,
++        "network":"tcp", "servername":"relay.example.test", "udp":true, "pass":true,
++        "client-fingerprint":fingerprint, "skip-cert-verify":browser,
++        "pass-opts":{"password":"test-pass", "padding_mode":"min", "padding_min":5},
++        "ws-opts":{"path":"/should-not-be-used"}});
++    let ProxyParse::Ok(def) = parse_proxy(node.as_object().unwrap(), &Default::default()).unwrap()
++    else {
++        panic!("Ninja fixture was quarantined");
++    };
++    let outbound = crate::build_outbound(&def, &BuildCtx::new(trust)).unwrap();
++    assert!(!outbound.info().udp);
++    assert_eq!(outbound.info().kind.wire_name(), "Ninja");
++    let env = crate::testing::test_env();
++    let timing = ConnTiming::start();
++    let cx = DialCx::new(&env, Initiator::Other, None).with_trace(Some(&timing));
++    let dst = Address::new(TARGET, 443);
++    assert!(
++        matches!(outbound.associate(&cx, &dst).await, Err(err) if err.kind() == io::ErrorKind::Unsupported)
++    );
++
++    let server = async {
++        let (raw, _) = listener.accept().await.unwrap();
++        let mut tls = acceptor.accept(raw).await.unwrap();
++        assert_eq!(tls.get_ref().1.server_name(), Some("relay.example.test"));
++        let alpn: &[u8] = if browser { b"h2" } else { b"http/1.1" };
++        assert_eq!(tls.get_ref().1.alpn_protocol(), Some(alpn));
++        let method = NinjaMethod::Aes128Gcm;
++        let (payload, frames) = request_records(
++            &mut tls,
++            keys(method),
++            Some(pass(method, "test-pass").0),
++            Some(1),
++        )
++        .await;
++        assert_eq!(payload, UPLOAD);
++        assert_eq!(frames.len(), 1);
++        tls.write_all(reply).await.unwrap();
++        tls.shutdown().await.unwrap();
++        // A successful half-close allows the client to send its own close_notify.
++        if error.is_none() {
++            assert_eq!(tls.read(&mut [0]).await.unwrap(), 0);
++        }
++    };
++    let (local, mut application) = duplex(31);
++    let forwarding = async {
++        let mut stream = outbound.connect(&cx, &dst).await.unwrap();
++        assert!(stream.needs_handshake());
++        assert!(stream.tcp().is_none() && stream.direct().is_none());
++        assert!(timing.get(ConnStep::Connected).unwrap() <= timing.get(ConnStep::Tls).unwrap());
++        relay(
++            Box::new(local),
++            stream,
++            &TestMeter,
++            &CancellationToken::new(),
++        )
++        .await
++    };
++    let application = async {
++        application.write_all(UPLOAD).await.unwrap();
++        // Do not half-close until a response (or the relay's EOF following an error) arrives.
++        let mut received = Vec::new();
++        application.read_to_end(&mut received).await.unwrap();
++        application.shutdown().await.unwrap();
++        received
++    };
++    let ((), outcome, received) = tokio::join!(server, forwarding, application);
++    assert_eq!(outcome.upload, UPLOAD.len() as u64);
++    if let Some(message) = error {
++        let RelayEnd::Error(err) = outcome.end else {
++            panic!("expected a Ninja response error, got {:?}", outcome.end);
++        };
++        let end = ConnEnd::of_error(&err);
++        assert_eq!(end.reason, EndReason::Error);
++        assert_eq!(end.message, message);
++        assert_eq!(outcome.download, 0);
++        assert!(received.is_empty());
++    } else {
++        assert!(matches!(outcome.end, RelayEnd::Eof));
++        assert_eq!(outcome.download, DOWNLOAD.len() as u64);
++        assert_eq!(received, DOWNLOAD);
++    }
++}
++
++#[tokio::test]
++async fn ninja_tcp_tls_pass_relay_preserves_upload_and_response() {
++    let (_, reply) = vector();
++    for browser in [false, true] {
++        bounded(run_relay(browser, &reply, None)).await;
++    }
++}
++
++#[tokio::test]
++async fn ninja_tcp_tls_pass_relay_reports_early_close_and_authentication() {
++    let (_, reply) = vector();
++    let mut corrupt = reply;
++    corrupt[PASS_SALT_LEN] ^= 1;
++    bounded(run_relay(
++        true,
++        &[],
++        Some("ninja: Pass peer closed before response salt"),
++    ))
++    .await;
++    bounded(run_relay(
++        true,
++        &corrupt,
++        Some("ninja: Pass header authentication failed"),
++    ))
++    .await;
++}

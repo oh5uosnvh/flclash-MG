@@ -76,6 +76,14 @@ class ProxiesTabViewState extends ConsumerState<ProxiesTabView>
     }
   }
 
+  double? _selectedOffset(Group group, ProxyCardType cardType) =>
+      selectedRowOffset(
+        proxies: group.all,
+        selectedProxyName: ref.read(selectedProxyNameProvider(group.name)),
+        columns: _columns,
+        rowExtent: getRowExtent(cardType),
+      );
+
   void scrollToGroupSelected() {
     final group = currentGroup;
     final controller = _scrollControllers[group?.name];
@@ -83,16 +91,37 @@ class ProxiesTabViewState extends ConsumerState<ProxiesTabView>
       return;
     }
     final cardType = ref.read(proxiesTabStateProvider).proxyCardType;
-    final rowOffset = selectedRowOffset(
-      proxies: group.all,
-      selectedProxyName: ref.read(selectedProxyNameProvider(group.name)),
-      columns: _columns,
-      rowExtent: getRowExtent(cardType),
-    );
-    if (rowOffset == null) {
+    final offset = _selectedOffset(group, cardType);
+    if (offset != null) {
+      animateScrollTo(controller, offset);
+    }
+  }
+
+  void handleTitleTap() {
+    final group = currentGroup;
+    final controller = _scrollControllers[group?.name];
+    if (group == null || controller == null || !controller.hasClients) {
       return;
     }
-    animateScrollTo(controller, rowOffset);
+    final cardType = ref.read(proxiesTabStateProvider).proxyCardType;
+    final offset = _selectedOffset(group, cardType);
+    final position = controller.position;
+    final edge = position.viewportDimension * 0.15;
+    final isVisible =
+        offset != null &&
+        offset + getItemHeight(cardType) > position.pixels + edge &&
+        offset < position.pixels + position.viewportDimension - edge;
+    animateScrollTo(
+      controller,
+      isVisible ? position.minScrollExtent : offset ?? position.minScrollExtent,
+    );
+  }
+
+  void scrollCurrentGroupToBottom() {
+    final controller = _scrollControllers[currentGroup?.name];
+    if (controller != null && controller.hasClients) {
+      animateScrollTo(controller, controller.position.maxScrollExtent);
+    }
   }
 
   Future<void> delayTestCurrentGroup() async {

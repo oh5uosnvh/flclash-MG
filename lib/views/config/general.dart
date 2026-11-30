@@ -320,6 +320,39 @@ class GeneralView extends ConsumerWidget {
 
   List<Widget> _connectionItems() {
     return [
+      ConfigTextItem(
+        title: (l) => l.testUrl,
+        selector: patchClashConfigProvider.select((state) => state.testUrl),
+        maxLength: TextInputLimits.url,
+        keyboardType: TextInputType.url,
+        normalize: (value) => value.trim(),
+        validator: _validateTestUrl,
+        onChanged: (ref, value) => ref
+            .read(patchClashConfigProvider.notifier)
+            .update((state) => state.copyWith(testUrl: value)),
+      ),
+      _clashToggle(
+        title: (l) => l.unifiedDelay,
+        select: (state) => state.unifiedDelay,
+        update: (state, value) => state.copyWith(
+          unifiedDelay: value,
+          generalOverrideKeys: {
+            ...state.generalOverrideKeys,
+            GeneralOverrideKey.unifiedDelay,
+          },
+        ),
+      ),
+      _clashToggle(
+        title: (l) => l.tcpConcurrent,
+        select: (state) => state.tcpConcurrent,
+        update: (state, value) => state.copyWith(
+          tcpConcurrent: value,
+          generalOverrideKeys: {
+            ...state.generalOverrideKeys,
+            GeneralOverrideKey.tcpConcurrent,
+          },
+        ),
+      ),
       const DelayTestTimeoutItem(),
       _clashToggle(
         title: (l) => l.alwaysFindProcess,

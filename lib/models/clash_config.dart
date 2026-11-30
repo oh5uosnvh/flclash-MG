@@ -2383,7 +2383,7 @@ extension PatchClashConfigExt on PatchClashConfig {
     geoAutoUpdate: defaultClashConfig.geoAutoUpdate,
     geoUpdateInterval: defaultClashConfig.geoUpdateInterval,
     geoXUrl: defaultClashConfig.geoXUrl,
-    testUrl: defaultClashConfig.testUrl,
+    // URL-test groups inherit this option when the profile is applied.
     mitm: mitm.copyWith(capture: defaultClashConfig.mitm.capture),
   );
 

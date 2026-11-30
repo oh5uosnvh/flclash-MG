@@ -42,7 +42,7 @@ class _GeneralOverrideSpec
   String title(AppLocalizations l) => l.core;
 
   @override
-  List<GeneralOverrideKey> get values => GeneralOverrideKey.values;
+  List<GeneralOverrideKey> get values => const [GeneralOverrideKey.ipv6];
 
   @override
   NullStatusIllustration get illustration => NullStatusIllustration.data;

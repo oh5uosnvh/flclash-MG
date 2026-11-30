@@ -15,6 +15,7 @@ import 'package:fl_clash/state.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:riverpod/riverpod.dart';
 import 'package:yaml/yaml.dart';
 
@@ -599,7 +600,7 @@ proxy-groups:
       expect(config.proxyGroups.single.name, 'GLOBAL');
     });
 
-    test('keeps the keys that take in every proxy or provider', () {
+    test('materializes the local half of include-all and keeps providers', () {
       final config = _read('''
 proxy-groups:
   - {name: Plain, type: select, proxies: [DIRECT], include-all: false}
@@ -617,7 +618,6 @@ proxy-groups:
         'name': 'All',
         'type': 'select',
         'proxies': ['DIRECT'],
-        'include-all-proxies': true,
         'include-all-providers': true,
       });
       expect(providers.definition, {
@@ -625,6 +625,32 @@ proxy-groups:
         'type': 'select',
         'include-all-providers': true,
       });
+    });
+
+    test('keeps a no-match automatic group usable without global nodes', () {
+      final config = _read(
+        '''
+proxies:
+  - {name: Imported, type: ss, server: imported.invalid}
+proxy-groups:
+  - {name: Empty, type: select, include-all-proxies: true, filter: '^Global'}
+  - name: Fallback
+    type: select
+    include-all-proxies: true
+    filter: '^Global'
+    empty-fallback: Imported
+''',
+        _app(
+          proxies: [
+            {'name': 'Global node', 'type': 'ss', 'server': 'global.invalid'},
+            {'name': 'Imported', 'type': 'ss', 'server': 'old.invalid'},
+          ],
+        ),
+      );
+      final [empty, fallback] = config.proxyGroups;
+      expect(empty.proxies, ['COMPATIBLE']);
+      expect(fallback.proxies, ['Imported-01']);
+      expect(fallback.emptyFallback, 'Imported-01');
     });
 
     test('drops the SUB-RULE lines, since there are no sub-rules', () {
@@ -761,6 +787,17 @@ tun:
       id: 5,
       definition: {'name': 'HK', 'type': 'ss', 'server': 'hk.example.com'},
     );
+    const sharedSs = CustomProxy(
+      id: 10,
+      definition: {
+        'name': 'Shared SS',
+        'type': 'ss',
+        'server': 'ss.invalid',
+        'port': 8388,
+        'cipher': 'chacha20-ietf-poly1305',
+        'password': 'fixture-only',
+      },
+    );
 
     late Directory home;
     late db.Database testDatabase;
@@ -893,6 +930,115 @@ dns:
         {DnsOverrideKey.enable},
       );
     });
+
+    test(
+      'saves scoped automatic members and emits both proxy definitions',
+      () async {
+        globalState.packageInfo = PackageInfo(
+          appName: 'FlClash',
+          packageName: 'example.flclash',
+          version: '0.0.0',
+          buildNumber: '0',
+        );
+        await testDatabase.customProxies.put(
+          const CustomProxy(
+            id: 9,
+            definition: {
+              'name': 'Fixture XHTTP',
+              'type': 'ss',
+              'server': 'old.invalid',
+            },
+          ).toCompanion('a1'),
+        );
+        await testDatabase.customProxies.put(sharedSs.toCompanion('a2'));
+        await pumpEventQueue();
+        final action = container.read(profilesActionProvider.notifier);
+        final config = await action.readCustomImport(
+          profileId,
+          utf8.encode(r'''
+proxies:
+  - name: Fixture XHTTP
+    type: xhttp
+    server: xhttp.invalid
+    port: 443
+    cipher: aes-128-ctr
+    password: 'fixture-key:0101'
+    fake-net:
+      tcp: '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40414243'
+  - name: Imported SS
+    type: ss
+    server: ss.invalid
+    port: 8388
+    cipher: chacha20-ietf-poly1305
+    password: fixture-only
+proxy-groups:
+  - {name: Auto, type: url-test, include-all-proxies: true}
+  - name: Filtered
+    type: select
+    include-all: true
+    proxies: [DIRECT, Auto, DIRECT]
+    filter: '(?i)^fixture xhttp$`^other$'
+    exclude-filter: '^Expired'
+    exclude-type: 'socks5'
+rules:
+  - MATCH,Filtered
+'''),
+        );
+        expect(config.proxies.single['name'], 'Fixture XHTTP-01');
+        await action.importCustomProfile(profileId, config);
+        await pumpEventQueue();
+
+        final setupState = await container.read(
+          setupStateProvider(profileId).future,
+        );
+        expect(
+          setupState.appProxies.map((proxy) => proxy.name),
+          unorderedEquals([
+            'HK',
+            'Fixture XHTTP',
+            'Fixture XHTTP-01',
+            'Shared SS',
+          ]),
+        );
+        final built = await container
+            .read(setupActionProvider.notifier)
+            .getProfile(
+              setupState: setupState,
+              patchConfig: const PatchClashConfig(),
+            );
+        final yaml = loadYaml(built.yaml) as YamlMap;
+        final proxies = {
+          for (final node in (yaml['proxies'] as YamlList).cast<YamlMap>())
+            node['name']: node,
+        };
+        expect(
+          proxies.keys,
+          unorderedEquals(['Shared SS', 'Fixture XHTTP-01']),
+        );
+        expect(proxies['Shared SS'], sharedSs.definition);
+        expect(proxies['Fixture XHTTP-01'], config.proxies.single);
+        final groups = {
+          for (final group
+              in (yaml['proxy-groups'] as YamlList).cast<YamlMap>())
+            group['name']: group,
+        };
+        expect(groups['Auto'], {
+          'name': 'Auto',
+          'type': 'url-test',
+          'proxies': ['Fixture XHTTP-01', 'Shared SS'],
+        });
+        expect(groups['Filtered'], {
+          'name': 'Filtered',
+          'type': 'select',
+          'proxies': ['DIRECT', 'Auto', 'Fixture XHTTP-01'],
+          'filter': r'(?i)^fixture xhttp$`^other$',
+          'exclude-filter': '^Expired',
+          'exclude-type': 'socks5',
+          'include-all-providers': true,
+        });
+        expect(yaml['rules'], ['MATCH,Filtered']);
+      },
+    );
 
     test('keeps the policy-priority of a smart group it saves', () async {
       final action = container.read(profilesActionProvider.notifier);

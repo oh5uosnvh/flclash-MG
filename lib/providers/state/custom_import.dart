@@ -116,6 +116,9 @@ CustomProfileImport readCustomProfileImport(
     existing: app.proxies,
     groupNames: app.groupNames,
   );
+  final hasProviderRefs = groups.any(
+    (group) => _listOf(group['use']).isNotEmpty,
+  );
   final ruleSets = ruleProviders.names;
   final rules = [
     for (final item in _listOf(document['rules']))
@@ -137,6 +140,8 @@ CustomProfileImport readCustomProfileImport(
           name: proxies.importedGroupNames[index],
           names: proxies.names,
           use: proxyProviders.names,
+          localProxies: proxies.localProxies,
+          hasProviderRefs: hasProviderRefs,
         ),
     ],
     rules: keptRules,
@@ -323,6 +328,7 @@ List<Object?>? _identityOf(Map<String, dynamic> definition) {
 /// proxy's name as a proxy is, and a proxy off other profiles' [groupNames].
 ({
   Map<String, String> names,
+  List<({String source, String name})> localProxies,
   List<String> importedGroupNames,
   List<Map<String, dynamic>> added,
   Map<String, String> dialers,
@@ -415,6 +421,15 @@ _importProxies(
   }
   return (
     names: names,
+    localProxies: [
+      for (final (index, proxy) in proxies.indexed)
+        (
+          source: _nameOf(proxy).isEmpty
+              ? linkProxyName(proxy)
+              : _nameOf(proxy),
+          name: proxyNames[index],
+        ),
+    ]..sort((a, b) => a.source.compareTo(b.source)),
     importedGroupNames: importedGroupNames,
     added: added,
     dialers: dialers,
@@ -444,11 +459,23 @@ List<String> _renamedList(Object? value, Map<String, String> names) => {
   for (final item in _listOf(value)) names[item.toString()] ?? item.toString(),
 }.toList();
 
+final _leadingGroupFilterFlags = RegExp(r'^\(\?([ims]+)\)');
+
+RegExp _groupFilterPattern(String pattern) {
+  final flags = _leadingGroupFilterFlags.matchAsPrefix(pattern);
+  return RegExp(
+    flags == null ? pattern : '(?${flags[1]}:${pattern.substring(flags.end)})',
+    unicode: true,
+  );
+}
+
 ProxyGroup _importGroup(
   Map<String, Object?> group, {
   required String name,
   required Map<String, String> names,
   required Map<String, String> use,
+  required List<({String source, String name})> localProxies,
+  required bool hasProviderRefs,
 }) {
   final json = _stringified({
     ...group,
@@ -459,14 +486,39 @@ ProxyGroup _importGroup(
     if (group.containsKey('use')) 'use': _renamedList(group['use'], use),
     if (group.containsKey('use-position'))
       'use-position': usePositionOf(group['use-position'], use),
-    if (group['default-selected'] case final Object selected)
-      'default-selected': names[selected.toString()] ?? selected.toString(),
+    for (final key in const ['default-selected', 'empty-fallback'])
+      if (group[key] case final Object target)
+        key: names[target.toString()] ?? target.toString(),
   }, proxyGroupTextKeys);
-  final imported = _decodeEntry(
-    _nameOf(group),
-    () => ProxyGroup.fromJson(json),
-  );
-  return imported.copyWith(usePosition: imported.effectiveUsePosition);
+  return _decodeEntry(_nameOf(group), () {
+    var imported = ProxyGroup.fromJson(json);
+    if (imported.includeAllProxies == true) {
+      final filter = imported.filter;
+      final patterns = filter == null || filter.isEmpty || localProxies.isEmpty
+          ? const <RegExp>[]
+          : filter.split('`').map(_groupFilterPattern).toList();
+      // Concord applies the positive filter only to automatic members.
+      final members = {
+        ...?imported.proxies,
+        for (final (:source, :name) in localProxies)
+          if (patterns.isEmpty || patterns.any((part) => part.hasMatch(source)))
+            name,
+      };
+      if (members.isEmpty &&
+          imported.use?.isNotEmpty != true &&
+          !(imported.includeAllProviders == true && hasProviderRefs)) {
+        final fallback = imported.emptyFallback;
+        members.add(
+          fallback == null || fallback.isEmpty ? 'COMPATIBLE' : fallback,
+        );
+      }
+      imported = imported.copyWith(
+        proxies: members.isEmpty ? imported.proxies : members.toList(),
+        includeAllProxies: null,
+      );
+    }
+    return imported.copyWith(usePosition: imported.effectiveUsePosition);
+  });
 }
 
 Rule _importRule(

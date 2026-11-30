@@ -526,9 +526,8 @@ class SetupAction extends _$SetupAction {
         ipv6: overrides.contains(GeneralOverrideKey.ipv6)
             ? change.ipv6 ?? state.ipv6
             : state.ipv6,
-        tcpConcurrent: overrides.contains(GeneralOverrideKey.tcpConcurrent)
-            ? change.tcpConcurrent ?? state.tcpConcurrent
-            : state.tcpConcurrent,
+        tcpConcurrent: change.tcpConcurrent ?? state.tcpConcurrent,
+        unifiedDelay: change.unifiedDelay ?? state.unifiedDelay,
       );
     });
     if (refusedPort) {

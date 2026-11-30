@@ -1142,6 +1142,7 @@ final class GeneralChange extends StateChange {
   final bool? ipv6;
   final int? mixedPort;
   final bool? tcpConcurrent;
+  final bool? unifiedDelay;
   final String? findProcessMode;
 
   const GeneralChange({
@@ -1151,6 +1152,7 @@ final class GeneralChange extends StateChange {
     this.ipv6,
     this.mixedPort,
     this.tcpConcurrent,
+    this.unifiedDelay,
     this.findProcessMode,
   });
 
@@ -1161,6 +1163,7 @@ final class GeneralChange extends StateChange {
     ipv6: json['ipv6'] as bool?,
     mixedPort: json['mixedPort'] as int?,
     tcpConcurrent: json['tcpConcurrent'] as bool?,
+    unifiedDelay: json['unifiedDelay'] as bool?,
     findProcessMode: json['findProcessMode'] as String?,
   );
 }

@@ -880,7 +880,6 @@ void main() {
         geoAutoUpdate: false,
         geoUpdateInterval: 6,
         geoXUrl: {...defaultGeoXUrl, GeoResource.MMDB: 'https://mmdb.test'},
-        testUrl: 'https://probe.test/204',
       );
 
       final defaults = defaultClashConfig.toJson();
@@ -904,6 +903,7 @@ void main() {
 
     test('keeps each field only a full setup carries', () {
       final setupOnlyChanges = [
+        defaultClashConfig.copyWith(testUrl: 'https://probe.test/204'),
         defaultClashConfig.copyWith(socksPort: 7891),
         defaultClashConfig.copyWith(redirPort: 7892),
         defaultClashConfig.copyWith(keepAliveInterval: 60),

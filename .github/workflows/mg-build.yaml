@@ -53,6 +53,7 @@ jobs:
           cargo test --locked -p concord-transport --lib ws::ninja::tests
           cargo test --locked -p concord-proxy --lib
           cargo test --locked -p concord-group --lib tests::delays
+          cargo test --locked -p concord-engine --lib manual_delay_uses_the_explicit_or_live_default_timeout
       - name: Load the app fixture and construct every outbound without dialing
         working-directory: concord
         env:
@@ -138,6 +139,19 @@ jobs:
           flutter pub get --enforce-lockfile
           dart tool/package.dart android --mg --arch arm64 --targets apk --build-number "$GITHUB_RUN_NUMBER" --dry-run
           dart tool/package.dart windows --mg --arch amd64 --targets zip --build-number "$GITHUB_RUN_NUMBER" --dry-run
+      - name: Test MG import, connection settings, and profile cards
+        if: runner.os == 'Linux'
+        run: |
+          original=$(mktemp)
+          cp pubspec.yaml "$original"
+          trap 'cp "$original" pubspec.yaml; rm -f "$original"' EXIT
+          yq -i '.hooks.user_defines.setup.build_assets = false | .hooks.user_defines.rust_api.build_assets = false' pubspec.yaml
+          flutter test --no-pub \
+            test/common/task_general_override_test.dart \
+            test/models/config_test.dart \
+            test/providers/custom_import_test.dart \
+            test/views/general_config_test.dart \
+            test/widgets/profile_focus_test.dart
       - name: Build and verify Android APK
         if: runner.os == 'Linux'
         env:
