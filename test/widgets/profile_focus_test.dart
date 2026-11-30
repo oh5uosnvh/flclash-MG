@@ -149,6 +149,26 @@ void main() {
     expect(find.text('3KB / 4KB'), findsOneWidget);
     expect(find.text('5m ago'), findsOneWidget);
 
+    final title = find.text('url');
+    final card = find.ancestor(of: title, matching: find.byType(Card));
+    final cardRect = tester.getRect(card);
+    final date = tester.getRect(find.text('5m ago'));
+    final badge = tester.getRect(find.byType(SelectionBadge));
+    final traffic = tester.getRect(find.text('3KB / 4KB'));
+    final menu = tester.getRect(
+      find.descendant(
+        of: card,
+        matching: find.byTooltip(currentAppLocalizations.more),
+      ),
+    );
+    expect(badge.center.dx, closeTo(menu.center.dx, 0.1));
+    expect(badge.center.dy, closeTo(traffic.center.dy, 0.1));
+    expect(badge.left - date.right, closeTo(8, 0.1));
+    expect(
+      tester.getRect(title).top - cardRect.top,
+      closeTo(cardRect.bottom - badge.bottom, 4),
+    );
+
     container.read(updatingKeysProvider.notifier).start(url.updatingKey);
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));

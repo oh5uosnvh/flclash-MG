@@ -331,6 +331,7 @@ class GeneralView extends ConsumerWidget {
             .read(patchClashConfigProvider.notifier)
             .update((state) => state.copyWith(testUrl: value)),
       ),
+      const DelayTestTimeoutItem(),
       _clashToggle(
         title: (l) => l.unifiedDelay,
         select: (state) => state.unifiedDelay,
@@ -353,7 +354,6 @@ class GeneralView extends ConsumerWidget {
           },
         ),
       ),
-      const DelayTestTimeoutItem(),
       _clashToggle(
         title: (l) => l.alwaysFindProcess,
         select: (state) => state.findProcessMode == FindProcessMode.always,

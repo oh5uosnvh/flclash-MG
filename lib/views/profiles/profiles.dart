@@ -20,9 +20,10 @@ import 'add.dart';
 import 'edit.dart';
 import 'preview.dart';
 
-const _profileMenuExtent = 48.0;
+const _profileMenuWidth = 48.0;
+const _profileMenuHeight = 28.0;
 const _profileBadgeExtent = 24.0;
-const _profileInfoGap = 4.0;
+const _profileInfoGap = 14.0;
 const _profileMoreGlyph = Glyph([
   GlyphCircle(12, 5.5, 1.9, role: GlyphRole.line, solid: true),
   GlyphCircle(12, 12, 1.9, role: GlyphRole.line, solid: true),
@@ -33,7 +34,7 @@ double get _profileItemHeight {
   final measure = globalState.measure;
   return listRowExtent(
     titleHeight: math.max(
-      _profileMenuExtent,
+      _profileMenuHeight,
       measure.textHeight(AppTextStyle.headline),
     ),
     subtitleHeight:
@@ -644,7 +645,7 @@ class ProfileItem extends ConsumerWidget {
     final expire = _subscriptionInfo?.expireDate;
     final isSelected = profile.id == groupValue;
     final menuItems = isUpdating ? null : _menuItems(context, ref);
-    const badgeInset = (_profileMenuExtent - _profileBadgeExtent) / 2;
+    const badgeInset = (_profileMenuWidth - _profileBadgeExtent) / 2;
     final insets = context.listInsets;
     return ContextMenuRegion(
       menuItems: menuItems,
@@ -678,8 +679,9 @@ class ProfileItem extends ConsumerWidget {
                     ),
                   ),
                   Builder(
-                    builder: (buttonContext) => SizedBox.square(
-                      dimension: _profileMenuExtent,
+                    builder: (buttonContext) => SizedBox(
+                      width: _profileMenuWidth,
+                      height: _profileMenuHeight,
                       child: IconButton(
                         tooltip: context.appLocalizations.more,
                         padding: EdgeInsets.zero,
@@ -704,6 +706,7 @@ class ProfileItem extends ConsumerWidget {
                     minHeight: _profileBadgeExtent,
                   ),
                   child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     spacing: 8,
                     children: [
                       Expanded(
@@ -714,21 +717,28 @@ class ProfileItem extends ConsumerWidget {
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      if (profile.type == ProfileType.custom)
-                        _GroupsCountChip(profileId: profile.id)
-                      else
-                        Flexible(
-                          child: DefaultTextStyle.merge(
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            child: _buildTrailing(
-                              context,
-                              isUpdating: isUpdating,
+                      Flexible(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          spacing: 8,
+                          children: [
+                            Flexible(
+                              child: profile.type == ProfileType.custom
+                                  ? _GroupsCountChip(profileId: profile.id)
+                                  : DefaultTextStyle.merge(
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      child: _buildTrailing(
+                                        context,
+                                        isUpdating: isUpdating,
+                                      ),
+                                    ),
                             ),
-                          ),
+                            if (isSelected)
+                              const SelectionBadge(size: _profileBadgeExtent),
+                          ],
                         ),
-                      if (isSelected)
-                        const SelectionBadge(size: _profileBadgeExtent),
+                      ),
                     ],
                   ),
                 ),

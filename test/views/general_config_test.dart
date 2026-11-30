@@ -71,6 +71,10 @@ void main() {
       expect(find.text(l.unifiedDelay), findsOneWidget);
       expect(find.text(l.testUrl), findsOneWidget);
       expect(find.text(l.delayTestTimeout), findsOneWidget);
+      double rowY(String label) => tester.getCenter(find.text(label)).dy;
+      expect(rowY(l.testUrl), lessThan(rowY(l.delayTestTimeout)));
+      expect(rowY(l.delayTestTimeout), lessThan(rowY(l.unifiedDelay)));
+      expect(rowY(l.unifiedDelay), lessThan(rowY(l.tcpConcurrent)));
 
       await tester.tap(find.text(l.unifiedDelay));
       await tester.pumpAndSettle();
