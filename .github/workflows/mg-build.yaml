@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   FLUTTER_VERSION: '3.50.1'
@@ -112,10 +112,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang libclang-dev cmake ninja-build
-          sdkmanager --install 'platforms;android-37.0' \
-            "build-tools;$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK_VERSION"
-          test -s "$ANDROID_HOME/platforms/android-37.0/android.jar"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+          bash .github/scripts/setup-mg-android-sdk.sh
       - name: Install Windows native build dependencies
         if: runner.os == 'Windows'
         run: |
