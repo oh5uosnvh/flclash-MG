@@ -1,2 +1,5 @@
 # freezed emits lines of trailing spaces, and generated code is never edited by hand.
 lib/**/generated/** -whitespace
+patches/concord-mg.patch text eol=lf -whitespace
+test/fixtures/mg/* text eol=lf
+.github/scripts/*-mg-*.sh text eol=lf

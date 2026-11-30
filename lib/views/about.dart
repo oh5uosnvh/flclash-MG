@@ -72,9 +72,7 @@ class AboutView extends ConsumerWidget {
         children: [
           _AboutHero(
             isCheckingUpdate: isLoading,
-            onCheckUpdate: () {
-              _checkUpdate(context, ref);
-            },
+            onCheckUpdate: mgBuild ? null : () => _checkUpdate(context, ref),
             onEnterDeveloperMode: () {
               ref
                   .read(appSettingProvider.notifier)
@@ -86,20 +84,23 @@ class AboutView extends ConsumerWidget {
             },
           ),
           const SizedBox(height: 8),
-          generateSection(
-            title: appLocalizations.update,
-            items: [
-              ConfigToggleItem(
-                title: (l) => l.autoCheckUpdate,
-                selector: appSettingProvider.select(
-                  (state) => state.autoCheckUpdate,
+          if (!mgBuild)
+            generateSection(
+              title: appLocalizations.update,
+              items: [
+                ConfigToggleItem(
+                  title: (l) => l.autoCheckUpdate,
+                  selector: appSettingProvider.select(
+                    (state) => state.autoCheckUpdate,
+                  ),
+                  onChanged: (ref, value) => ref
+                      .read(appSettingProvider.notifier)
+                      .update(
+                        (state) => state.copyWith(autoCheckUpdate: value),
+                      ),
                 ),
-                onChanged: (ref, value) => ref
-                    .read(appSettingProvider.notifier)
-                    .update((state) => state.copyWith(autoCheckUpdate: value)),
-              ),
-            ],
-          ),
+              ],
+            ),
           generateSection(
             title: appLocalizations.more,
             items: [
@@ -156,7 +157,7 @@ class AboutView extends ConsumerWidget {
 
 class _AboutHero extends StatelessWidget {
   final bool isCheckingUpdate;
-  final VoidCallback onCheckUpdate;
+  final VoidCallback? onCheckUpdate;
   final VoidCallback onEnterDeveloperMode;
 
   const _AboutHero({
@@ -185,7 +186,7 @@ class _AboutHero extends StatelessWidget {
           ),
           const SizedBox(height: 20),
           Text(
-            appName,
+            mgBuild ? packageDisplayName : appName,
             style: AppTextStyle.title2.of(context, emphasized: true),
           ),
           const SizedBox(height: 10),
@@ -217,13 +218,15 @@ class _AboutHero extends StatelessWidget {
                   .copyWith(color: colorScheme.onSurfaceVariant, height: 1.5),
             ),
           ),
-          const SizedBox(height: 20),
-          TonalButton(
-            size: TonalButtonSize.bar,
-            glyph: AppGlyphs.sync,
-            label: appLocalizations.checkUpdate,
-            onPressed: isCheckingUpdate ? null : onCheckUpdate,
-          ),
+          if (onCheckUpdate != null) ...[
+            const SizedBox(height: 20),
+            TonalButton(
+              size: TonalButtonSize.bar,
+              glyph: AppGlyphs.sync,
+              label: appLocalizations.checkUpdate,
+              onPressed: isCheckingUpdate ? null : onCheckUpdate,
+            ),
+          ],
         ],
       ),
     );

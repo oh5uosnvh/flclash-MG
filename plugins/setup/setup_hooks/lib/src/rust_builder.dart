@@ -45,6 +45,7 @@ class RustBuilder {
       '--release',
     ];
     final env = {
+      'FLCLASH_MG': _environment['CARGO_FLCLASH_MG'] == '1' ? '1' : '0',
       'CORE_SHA256': coreSha256,
       'CORE_NAME': '${config.coreName}${target.executableExtension}',
       ...trimmedPathEnvironment(

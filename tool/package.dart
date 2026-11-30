@@ -51,6 +51,8 @@ ArgParser createPackageArgParser() {
           'Release tag the build is named after; defaults to the v* tag on '
           'HEAD, else a nightly name.',
     )
+    ..addFlag('mg', negatable: false, help: 'Build the private MG edition.')
+    ..addOption('build-number', help: 'MG build number, 1–65535.')
     ..addOption('out', defaultsTo: 'dist', help: 'Output directory.')
     ..addFlag(
       'dry-run',
@@ -154,18 +156,27 @@ List<String> flutterBuildArguments(
 
 /// The app compares a prerelease by its tag, since its version name is only
 /// `X.Y.Z`; see installedReleaseVersion in lib/common/app_update.dart.
-Map<String, String> buildDefines({required String env, String? tag}) {
-  return {'APP_ENV': env, 'RELEASE_TAG': ?tag};
+Map<String, String> buildDefines({
+  required String env,
+  String? tag,
+  bool mg = false,
+}) {
+  return {'APP_ENV': env, 'RELEASE_TAG': ?tag, if (mg) 'MG_BUILD': 'true'};
 }
 
 List<Step> planBuild(
   PackageContext context, {
   required String env,
   String? tag,
+  bool mg = false,
   required List<ReleaseArch> androidArches,
   required bool verbose,
 }) {
-  final defines = buildDefines(env: env, tag: tag);
+  final defines = buildDefines(env: env, tag: tag, mg: mg);
+  final nativeEnvironment = {
+    'FLCLASH_MG': mg ? '1' : '0',
+    if (context.os == ReleaseOs.windows) 'CARGO_FLCLASH_MG': mg ? '1' : '0',
+  };
   final steps = <Step>[
     Task('write env.json with ${jsonEncode(defines)}', () async {
       File(context.path('env.json')).writeAsStringSync(jsonEncode(defines));
@@ -191,6 +202,7 @@ List<Step> planBuild(
           verbose: verbose,
         ),
         workingDirectory: context.root,
+        environment: nativeEnvironment,
       ),
     );
   }
@@ -200,6 +212,7 @@ List<Step> planBuild(
         'flutter',
         flutterBuildArguments(context, verbose: verbose),
         workingDirectory: context.root,
+        environment: nativeEnvironment,
       ),
     );
   }
@@ -251,6 +264,12 @@ Future<int> _package(ArgResults results) async {
   }
 
   final env = results['env'] as String;
+  final mg = results['mg'] as bool;
+  final suppliedNumber = results['build-number'] as String?;
+  if (!mg && suppliedNumber != null) {
+    throw const PackageError('--build-number is only supported with --mg');
+  }
+  final mgNumber = mg ? mgBuildNumber(suppliedNumber) : null;
   final targets = (results['targets'] as List<String>).isEmpty
       ? defaultTargets[os]!
       : results['targets'] as List<String>;
@@ -269,7 +288,28 @@ Future<int> _package(ArgResults results) async {
           host: os == host ? hostArch() : null,
           dryRun: dryRun,
         );
-  final resolved = await resolveVersion(root, tag: results['tag'] as String?);
+  final isMgApk =
+      os == ReleaseOs.android &&
+      targets.length == 1 &&
+      targets.single == 'apk' &&
+      androidArches.length == 1 &&
+      androidArches.single == ReleaseArch.arm64;
+  final isMgZip =
+      os == ReleaseOs.windows &&
+      targets.length == 1 &&
+      targets.single == 'zip' &&
+      arch == ReleaseArch.amd64;
+  if (mg && !isMgApk && !isMgZip) {
+    throw const PackageError(
+      'MG packages are Android arm64 APK or Windows x64 ZIP',
+    );
+  }
+  final resolved = await resolveVersion(
+    root,
+    tag: results['tag'] as String?,
+    mgNumber: mgNumber,
+  );
+  final pubspecVersion = pubspecVersionOf(root);
   final context = PackageContext(
     root: root,
     os: os,
@@ -278,7 +318,9 @@ Future<int> _package(ArgResults results) async {
     version: resolved.version,
     channel: env,
     commit: resolved.commit,
-    pubspecVersion: pubspecVersionOf(root),
+    pubspecVersion: mgNumber == null
+        ? pubspecVersion
+        : '${pubspecVersion.split('+').first}+$mgNumber',
     description: pubspecDescriptionOf(root),
     outputDirectory: p.absolute(results['out'] as String),
   );
@@ -292,6 +334,7 @@ Future<int> _package(ArgResults results) async {
       context,
       env: env,
       tag: resolved.tag,
+      mg: mg,
       androidArches: androidArches,
       verbose: verbose,
     ),

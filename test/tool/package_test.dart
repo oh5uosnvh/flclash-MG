@@ -102,6 +102,29 @@ void main() {
     expect(package.buildDefines(env: 'pre'), {'APP_ENV': 'pre'});
   });
 
+  test('MG sets both build flags without inheriting a public release tag', () {
+    expect(package.buildDefines(env: 'pre', mg: true), {
+      'APP_ENV': 'pre',
+      'MG_BUILD': 'true',
+    });
+    final plan = package.planBuild(
+      _context(ReleaseOs.windows),
+      env: 'pre',
+      mg: true,
+      androidArches: [],
+      verbose: false,
+    );
+    expect(plan.whereType<Command>().single.environment, {
+      'FLCLASH_MG': '1',
+      'CARGO_FLCLASH_MG': '1',
+    });
+    expect(mgBuildNumber('1'), '1');
+    expect(mgBuildNumber('65535'), '65535');
+    for (final value in [null, '0', '65536', '01', 'not-a-number']) {
+      expect(() => mgBuildNumber(value), throwsA(isA<PackageError>()));
+    }
+  });
+
   test('refuses to package while a native build hook is skipped', () {
     const pubspec = '''
 hooks:

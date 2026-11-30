@@ -1,0 +1,4712 @@
+diff --git a/.agents/reference-choices.md b/.agents/reference-choices.md
+index 98f9d2ff00bb2a946e7a23923ddc49526044d732..c8e422da5ae748cb3b1e365be32025bb65f0bf8a 100644
+--- a/.agents/reference-choices.md
++++ b/.agents/reference-choices.md
+@@ -37,6 +37,8 @@ commit. xtask's
+   uses Tokio 1.53.1 and aws-lc-rs 1.18.0; the source build keeps the upstream full features and release profile.
+ - Go 1.27.3, the toolchain of the reference builds; Rust 1.100.0 (`rust-toolchain.toml`) and Tokio 1.54.1
+   (`Cargo.lock`), Concord's own; Linux v7.0.
++- Ninja Go core and outbound snapshot (`ninja/{conn,crypto,pass,method,ws}.go`, `outbound/ninja.go`),
++  reference for Ninja and Pass framing and the outbound defaults. Its browser presets are uTLS `v1.6.7`.
+ - A clean mihomo source archive and the sing-box build provenance are kept with the bench reference builds.
+ 
+ ### Reference by area
+@@ -581,6 +583,8 @@ MiB, GiB, ns, µs, ms, s, min, h), or as the source text in backticks; `cfg` var
+ | `proxy::masque::config::INITIAL_PACKET_SIZE` | 1242 | B | mihomo MASQUE InitialPacketSize: 1242 (`adapter/outbound/masque.go:212`); same value. |
+ | `proxy::masque::config::INITIAL_WINDOW` | 39744 | B | quic-go starts Cubic and NewReno at initialCongestionWindow = 32 packets of the connection's InitialPacketSize (metacubex/quic-go `2548683b76f4` `internal/congestion/cubic_sender.go:20`, `:84`; `connection.go:315`), 1242 for mihomo's MASQUE (`adapter/outbound/masque.go:212`); same value. |
+ | `proxy::masque::config::KEEP_ALIVE` | 30 s | B | mihomo MASQUE KeepAlivePeriod: 30 * time.Second (`adapter/outbound/masque.go:213`); same value. |
++| `proxy::ninja::core::MAX_CHUNK` | 16383 | B | Ninja Go core `ninja/conn.go:41` caps each subsequent write chunk at 0x3fff bytes. |
++| `proxy::ninja::core::MAX_FIRST_PAYLOAD` | 65471 | B | Ninja Go core `ninja/conn.go:43` caps the request's first payload at 0xffff - 64; framing further reserves space for the encoded address, padding and optional Pass envelope to fit both uint16 lengths. |
+ | `proxy::mieru::MTU` | 1400 | B | Packet underlay MTU 1400: mieru `pkg/common/mtu.go:19` (`DefaultMTU = 1400`), applied in `pkg/appctl/appctlcommon/client.go:224`. |
+ | `proxy::mieru::congestion::CUBIC_BETA` | 0.7 | B | CUBIC multiplicative decrease 0.7: mieru `pkg/congestion/cubic.go:32` (`cubicBeta float64 = 0.7`). |
+ | `proxy::mieru::congestion::CUBIC_C` | 0.4 | B | CUBIC scaling constant 0.4: mieru `pkg/congestion/cubic.go:33` (`cubicC float64 = 0.4`). |
+@@ -795,6 +799,7 @@ tunables. `module::*` covers every constant in that module and its submodules th
+ | `proxy::addr_codec::*` | SOCKS5 address encoding max length (atyp 1 + len 1 + 255-byte domain + port 2), RFC 1928 §5 |
+ | `proxy::anytls::frame::*` | AnyTLS frame command codes 0-10, 7-byte header (cmd 1 + sid 4 + len 2) and u16 length cap: mihomo `transport/anytls/session/frame.go:8-23` |
+ | `proxy::hysteria::wire::*` | Hysteria v1 wire format: protocol version 3, client hello 1+8+8+2, response and UDP message fixed field lengths; mihomo `transport/hysteria/core/protocol.go:12-40` |
++| `proxy::ninja::core::META_LEN`, `proxy::ninja::core::RESPONSE_LEN`, `proxy::ninja::crypto::*`, `proxy::ninja::record::*` | Ninja Go core `ninja/conn.go:21-43`, `:248-250` fixes the request metadata and asymmetric response header; `ninja/crypto.go` fixes the BLAKE3 contexts and token width; `ninja/method.go` fixes 16-byte tags; `ninja/pass.go:35-42`, `:280` fixes the salt, HKDF context and 16-bit record length limit. |
+ | `proxy::mieru::cipher::*` | mieru key derivation and cipher format: PBKDF2 64 iterations (`pkg/cipher/keygen.go:32`), time-salt refresh 2 min (`keygen.go:38`, both ends must agree), user-hint prefix 16 and suffix 4 (`pkg/cipher/api.go:35-36`), XChaCha20 subkey input 16 |
+ | `proxy::mieru::meta::*` | mieru segment metadata format: protocol type codes 2-11 (`pkg/protocol/metadata.go:32-41`), metadata 32 bytes and max session-open payload 1024 (`metadata.go:99`, `:102`), XChaCha20-Poly1305 nonce 24 and tag 16 |
+ | `proxy::mieru::padding::*` | mieru traffic padding shape: low-entropy chunk 8 bytes (`pkg/protocol/low_entropy.go:30`), recommended ASCII run 24 + 0..16 and target probability 0.325 (`pkg/protocol/padding.go:30-31`) |
+diff --git a/Cargo.lock b/Cargo.lock
+index 577402ae28866fd45a3469fc430274bf7116242a..de30705f535e7fbb55935640519dd12c2239b18b 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1386,6 +1386,7 @@ dependencies = [
+  "concord-tls",
+  "concord-transport",
+  "crc32fast",
++ "ctr 0.9.2",
+  "futures-util",
+  "gotatun",
+  "h2",
+@@ -1393,6 +1394,7 @@ dependencies = [
+  "h3-quinn",
+  "hex",
+  "hickory-proto",
++ "hkdf 0.12.4",
+  "hmac 0.12.1",
+  "http",
+  "indexmap",
+diff --git a/crates/common/src/outbound.rs b/crates/common/src/outbound.rs
+index 7867017ebb4da62a7a69d2c08c13c18610e334cc..b581b3ba486a518b5a9f5008dec682066d4e0994 100644
+--- a/crates/common/src/outbound.rs
++++ b/crates/common/src/outbound.rs
+@@ -33,7 +33,10 @@ pub enum OutboundKind {
+     Http,
+     Vmess,
+     Vless,
++    X365,
++    Blackstone,
+     Trojan,
++    Ninja,
+     Hysteria,
+     Hysteria2,
+     WireGuard,
+@@ -64,7 +67,10 @@ impl OutboundKind {
+             OutboundKind::Http => "Http",
+             OutboundKind::Vmess => "Vmess",
+             OutboundKind::Vless => "Vless",
++            OutboundKind::X365 => "X365",
++            OutboundKind::Blackstone => "XHTTP",
+             OutboundKind::Trojan => "Trojan",
++            OutboundKind::Ninja => "Ninja",
+             OutboundKind::Hysteria => "Hysteria",
+             OutboundKind::Hysteria2 => "Hysteria2",
+             OutboundKind::WireGuard => "WireGuard",
+diff --git a/crates/config/src/proxy/mod.rs b/crates/config/src/proxy/mod.rs
+index aad7fdc2ffd972123815149388a665887090bcd8..e7fadd5a8477a1096dae8f8c3c8cb7dfaf8ed584 100644
+--- a/crates/config/src/proxy/mod.rs
++++ b/crates/config/src/proxy/mod.rs
+@@ -1,8 +1,10 @@
++mod ninja;
+ mod parse;
+ mod rematch;
+ mod types;
+ mod warn;
+ 
++pub use ninja::*;
+ pub use parse::{Capabilities, T0_PROXY_TYPES, T1_PROXY_TYPES, T2_PROXY_TYPES, parse_proxy};
+ pub use types::*;
+ pub use warn::{deprecated_fingerprint, proxy_warnings, wireguard_dns};
+diff --git a/crates/config/src/proxy/ninja.rs b/crates/config/src/proxy/ninja.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..fd288c441699c3592ddfcba2f41283756cac465d
+--- /dev/null
++++ b/crates/config/src/proxy/ninja.rs
+@@ -0,0 +1,67 @@
++use std::fmt;
++
++use super::TlsOpts;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum NinjaMethod {
++    Aes128Gcm,
++    Aes192Gcm,
++    Aes256Gcm,
++    ChaCha20Poly1305,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum NinjaPaddingMode {
++    Min,
++    Random,
++    MinRandom,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct NinjaWsOpts {
++    pub path: String,
++    pub host: String,
++}
++
++#[derive(Clone, PartialEq, Eq)]
++pub struct NinjaPassOpts {
++    pub method: NinjaMethod,
++    pub password: String,
++    pub padding_mode: NinjaPaddingMode,
++    pub padding_min: u64,
++    pub padding_random_max: u64,
++}
++
++impl fmt::Debug for NinjaPassOpts {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("NinjaPassOpts")
++            .field("method", &self.method)
++            .field("padding_mode", &self.padding_mode)
++            .field("padding_min", &self.padding_min)
++            .field("padding_random_max", &self.padding_random_max)
++            .finish_non_exhaustive()
++    }
++}
++
++#[derive(Clone, PartialEq, Eq)]
++pub struct NinjaOpts {
++    pub server: String,
++    pub port: u16,
++    pub method: NinjaMethod,
++    pub password: String,
++    pub node_password: String,
++    pub tls: TlsOpts,
++    pub ws: Option<NinjaWsOpts>,
++    pub pass: Option<NinjaPassOpts>,
++}
++
++impl fmt::Debug for NinjaOpts {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("NinjaOpts")
++            .field("method", &self.method)
++            .field("tls", &self.tls.enabled)
++            .field("ws", &self.ws.is_some())
++            .field("pass", &self.pass)
++            .finish_non_exhaustive()
++    }
++}
+diff --git a/crates/config/src/proxy/parse.rs b/crates/config/src/proxy/parse.rs
+index 38ad9eb475fe52e2965104acd6cb0f20df4ef0fc..dd5502826e845af4b7dc7b4c8afb81d87a342a48 100644
+--- a/crates/config/src/proxy/parse.rs
++++ b/crates/config/src/proxy/parse.rs
+@@ -1,4 +1,5 @@
+ mod gost_relay;
++mod mg_legacy;
+ use self::gost_relay::gost_relay_opts;
+ mod ss;
+ use self::ss::parse_ss;
+@@ -8,6 +9,8 @@ use self::tls::{
+     tls_without_reality,
+ };
+ mod masque;
++mod ninja;
++mod trojan;
+ 
+ use base64::Engine as _;
+ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+@@ -33,6 +36,9 @@ pub const T0_PROXY_TYPES: &[&str] = &[
+     "http",
+ ];
+ pub const T1_PROXY_TYPES: &[&str] = &[
++    "ninja",
++    "x365",
++    "xhttp",
+     "wireguard",
+     "masque",
+     "hysteria",
+@@ -126,7 +132,7 @@ pub fn parse_proxy(map: &Map, caps: &Capabilities) -> Result<ProxyParse> {
+     let mut f = Fields::new(map, "", true);
+     f.require("name");
+     let name = f.string("name")?;
+-    match parse_typed(&mut f, type_name, caps) {
++    match parse_typed(&mut f, &name, type_name, caps) {
+         Ok((kind, common, smux)) => {
+             let ignored = f.take_ignored().iter().map(ToString::to_string).collect();
+             f.finish()?;
+@@ -149,6 +155,7 @@ pub fn parse_proxy(map: &Map, caps: &Capabilities) -> Result<ProxyParse> {
+ 
+ fn parse_typed(
+     f: &mut Fields<'_>,
++    name: &str,
+     type_name: &str,
+     caps: &Capabilities,
+ ) -> R<(ProxyKind, CommonOpts, Option<SmuxOpts>)> {
+@@ -168,12 +175,21 @@ fn parse_typed(
+             return quarantine(format!("option '{key}' is not supported by this core"));
+         }
+     }
+-    if !matches!(type_name, "vmess" | "vless" | "trojan" | "anytls") {
++    if !matches!(type_name, "vmess" | "vless" | "x365" | "trojan" | "anytls") {
+         f.ignore("shadow-tls-opts", "this type does not use ShadowTLS");
+         f.ignore("jls-opts", "this type does not use JLS");
+     }
+-    let common = common_opts(f)?;
+-    let smux = smux_opts(f, caps)?;
++    let mut common = common_opts(f)?;
++    let mut smux = if type_name == "ninja" {
++        if common.udp {
++            f.warn("udp", "Ninja is TCP-only");
++            common.udp = false;
++        }
++        f.ignore("smux", "Ninja does not use sing-mux");
++        None
++    } else {
++        smux_opts(f, caps)?
++    };
+     let kind = match type_name {
+         "direct" => ProxyKind::Direct(DirectOpts),
+         "reject" => ProxyKind::Reject(RejectOpts),
+@@ -182,7 +198,10 @@ fn parse_typed(
+         "ss" => ProxyKind::Ss(parse_ss(f, caps)?),
+         "vmess" => ProxyKind::Vmess(Box::new(parse_vmess(f, caps)?)),
+         "vless" => ProxyKind::Vless(Box::new(parse_vless(f, caps)?)),
+-        "trojan" => ProxyKind::Trojan(Box::new(parse_trojan(f, caps)?)),
++        "ninja" => ProxyKind::Ninja(Box::new(ninja::parse(f, caps)?)),
++        "x365" => ProxyKind::X365(Box::new(mg_legacy::parse_x365(f, caps)?)),
++        "xhttp" => ProxyKind::Blackstone(Box::new(mg_legacy::parse_blackstone(f, name)?)),
++        "trojan" => ProxyKind::Trojan(Box::new(trojan::parse_trojan(f, caps, &mut smux)?)),
+         "hysteria2" => ProxyKind::Hysteria2(Box::new(parse_hysteria2(f, caps)?)),
+         "tuic" => ProxyKind::Tuic(Box::new(parse_tuic(f, caps)?)),
+         "anytls" => ProxyKind::AnyTls(Box::new(parse_anytls(f, caps)?)),
+@@ -511,35 +530,6 @@ fn parse_vless(f: &mut Fields<'_>, caps: &Capabilities) -> R<VlessOpts> {
+     })
+ }
+ 
+-fn parse_trojan(f: &mut Fields<'_>, caps: &Capabilities) -> R<TrojanOpts> {
+-    let (server, port) = server_port(f)?;
+-    let password = f.req_string("password")?;
+-    let mut tls = tls_opts(f, "sni", caps)?;
+-    tls.enabled = true;
+-    let network = f.string("network")?;
+-    // mihomo's trojan speaks only ws and grpc; any other network is plain TCP.
+-    let transport = match transport(f, &network, caps)? {
+-        Transport::H2(_) | Transport::Http(_) => Transport::Tcp,
+-        other => other,
+-    };
+-    let ss = match f.sub("ss-opts")? {
+-        Some(mut o) => Some(TrojanSsOpts {
+-            enabled: o.boolean("enabled")?,
+-            method: o.string("method")?,
+-            password: o.string("password")?,
+-        }),
+-        None => None,
+-    };
+-    Ok(TrojanOpts {
+-        server,
+-        port,
+-        password,
+-        tls,
+-        transport,
+-        ss,
+-    })
+-}
+-
+ fn port_or_ports(f: &mut Fields<'_>, port: u16, ports_key: &str, what: &str) -> R<String> {
+     let ports = f.string(ports_key)?;
+     if port == 0 && ports.is_empty() {
+diff --git a/crates/config/src/proxy/parse/mg_legacy.rs b/crates/config/src/proxy/parse/mg_legacy.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..dac4cee398bc108d5f668bf76522d28c33d0b57d
+--- /dev/null
++++ b/crates/config/src/proxy/parse/mg_legacy.rs
+@@ -0,0 +1,145 @@
++use super::{Capabilities, Fields, R, quarantine, server_port, tls_opts, transport};
++use crate::proxy::{BlackstoneOpts, X365Opts};
++
++pub(super) fn parse_x365(f: &mut Fields<'_>, caps: &Capabilities) -> R<X365Opts> {
++    let (server, port) = server_port(f)?;
++    let uuid = f.req_string("uuid")?;
++    let mut tls = tls_opts(f, "servername", caps)?;
++    tls.enabled = f.boolean("tls")?;
++    let network = f.string("network")?;
++    if !matches!(
++        network.as_str(),
++        "" | "tcp" | "ws" | "httpupgrade" | "http" | "h2" | "grpc" | "xhttp"
++    ) {
++        return quarantine("x365: unsupported network");
++    }
++    let transport = transport(f, &network, caps)?;
++    Ok(X365Opts {
++        server,
++        port,
++        uuid,
++        tls,
++        transport,
++    })
++}
++
++fn gateway(value: &str) -> Option<(String, u16)> {
++    let (host, port) = value.trim().rsplit_once(':')?;
++    let host = host.trim_matches(['[', ']']);
++    let port = port.parse().ok().filter(|p| *p != 0)?;
++    (!host.is_empty()).then(|| (host.to_string(), port))
++}
++
++fn gateway_from_name(name: &str) -> Option<(String, u16)> {
++    let (prefix, port) = name.rsplit_once('-')?;
++    let (_, host) = prefix.rsplit_once('-')?;
++    let port = port.parse().ok().filter(|p| *p != 0)?;
++    (host.contains('.') || host.contains(':')).then(|| (host.to_string(), port))
++}
++
++pub(super) fn parse_blackstone(f: &mut Fields<'_>, name: &str) -> R<BlackstoneOpts> {
++    let server = f.string("server")?;
++    let port: i64 = f.loose("port", 0)?;
++    let gateway_server = f.string("gateway-server")?;
++    let gateway_port = f.u16("gateway-port")?;
++    let gateway_value = f.string("gateway")?;
++    let (server, port) = if !gateway_server.is_empty() || gateway_port != 0 {
++        if gateway_server.is_empty() || gateway_port == 0 {
++            return quarantine("xhttp: gateway-server and gateway-port must be set together");
++        }
++        (gateway_server, gateway_port)
++    } else if !gateway_value.is_empty() {
++        let Some(addr) = gateway(&gateway_value) else {
++            return quarantine("xhttp: invalid gateway address");
++        };
++        addr
++    } else if let Some(addr) = gateway_from_name(name) {
++        addr
++    } else {
++        let Some(port) = u16::try_from(port).ok().filter(|p| *p != 0) else {
++            return quarantine("xhttp: missing valid server/port");
++        };
++        if server.is_empty() {
++            return quarantine("xhttp: missing valid server/port");
++        }
++        (server, port)
++    };
++    let cipher = f.string("cipher")?;
++    if !matches!(cipher.as_str(), "" | "aes-128-ctr") {
++        return quarantine("xhttp: unsupported cipher");
++    }
++    let mut session = f.string("sess")?;
++    let fake_net_tcp = f.string("fake-net-tcp")?;
++    let nested_tcp = if let Some(mut fake) = f.sub("fake-net")? {
++        fake.string("tcp")?
++    } else {
++        String::new()
++    };
++    if session.is_empty() {
++        session = fake_net_tcp;
++    }
++    if session.is_empty() {
++        session = nested_tcp;
++    }
++    let udp_over_tcp = f.boolean("udp-over-tcp")?;
++    let version = f.u16("udp-over-tcp-version")?;
++    if udp_over_tcp && !matches!(version, 0..=2) {
++        return quarantine("xhttp: unsupported udp-over-tcp-version");
++    }
++    // These fields coexist in old YAML but the private xhttp gateway speaks bare TCP.
++    for key in [
++        "network",
++        "tls",
++        "servername",
++        "client-fingerprint",
++        "xhttp-opts",
++        "padding-len",
++    ] {
++        f.ignore(key, "Blackstone uses its own raw TCP transport");
++    }
++    Ok(BlackstoneOpts {
++        server,
++        port,
++        password: f.string("password")?,
++        session,
++        auth: f.string("auth")?,
++        udp_over_tcp,
++        udp_over_tcp_version: if version == 1 { 1 } else { 2 },
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use crate::proxy::{Capabilities, ProxyKind, ProxyParse, parse_proxy};
++    use serde_json::json;
++
++    #[test]
++    fn mg_blackstone_gateway_order_and_transport() {
++        let mut node = json!({"type":"xhttp", "name":"test-gw.example-443", "server":"landing.example", "port":80,
++            "gateway":"[2001:db8::1]:8443", "gateway-server":"explicit.example", "gateway-port":9443,
++            "fake-net":{"tcp":"abcd"}, "network":"xhttp", "tls":true, "udp":true, "udp-over-tcp":true});
++        for (remove, expected) in [
++            (&[][..], ("explicit.example", 9443)),
++            (
++                &["gateway-server", "gateway-port"][..],
++                ("2001:db8::1", 8443),
++            ),
++            (&["gateway"][..], ("gw.example", 443)),
++        ] {
++            let map = node.as_object_mut().unwrap();
++            for key in remove {
++                map.shift_remove(*key);
++            }
++            let ProxyParse::Ok(def) = parse_proxy(map, &Capabilities::full()).unwrap() else {
++                panic!("valid private xhttp node was quarantined");
++            };
++            assert_eq!(def.kind.server(), Some(expected));
++            let ProxyKind::Blackstone(opts) = &def.kind else {
++                panic!("matched the wrong transport");
++            };
++            assert_eq!(opts.udp_over_tcp_version, 2);
++            assert_eq!(opts.session, "abcd");
++            assert!(def.common.udp && opts.udp_over_tcp);
++        }
++    }
++}
+diff --git a/crates/config/src/proxy/parse/ninja.rs b/crates/config/src/proxy/parse/ninja.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3c196aabed1ba67f6d3f1e739f47616a9d3fa927
+--- /dev/null
++++ b/crates/config/src/proxy/parse/ninja.rs
+@@ -0,0 +1,140 @@
++use super::*;
++use crate::proxy::ninja::{NinjaMethod, NinjaOpts, NinjaPaddingMode, NinjaPassOpts, NinjaWsOpts};
++
++pub(super) fn parse(f: &mut Fields<'_>, caps: &Capabilities) -> R<NinjaOpts> {
++    let (server, port) = server_port(f)?;
++    let password = required(f, "password")?;
++    // Fields folds underscores to hyphens, including inside pass-opts.
++    let node_password = required(f, "node-password")?;
++    let method = method(&f.req_string("method")?)?;
++    if server.is_empty() || port == 0 {
++        return Err(ConfigError::new("ninja requires a server and nonzero port").into());
++    }
++    let tls = tls(f)?;
++    let network = f.string("network")?;
++    let ws = if network.eq_ignore_ascii_case("ws") {
++        if !caps.transports.contains(&"ws") {
++            return quarantine("ninja: the ws transport is not implemented yet");
++        }
++        Some(ws(f, &server, &tls.server_name)?)
++    } else {
++        f.ignore("ws-opts", "Ninja uses ws-opts only with network: ws");
++        if !network.is_empty() && !network.eq_ignore_ascii_case("tcp") {
++            f.warn("network", "Ninja uses TCP unless network is ws");
++        }
++        None
++    };
++    Ok(NinjaOpts {
++        server,
++        port,
++        method,
++        password,
++        node_password,
++        tls,
++        ws,
++        pass: pass(f, method)?,
++    })
++}
++
++fn required(f: &mut Fields<'_>, key: &str) -> R<String> {
++    let value = f.req_string(key)?;
++    if value.is_empty() {
++        return Err(ConfigError::new(format!("ninja requires nonempty {key}")).into());
++    }
++    Ok(value)
++}
++
++fn method(text: &str) -> R<NinjaMethod> {
++    Ok(match text {
++        "aes-128-gcm" => NinjaMethod::Aes128Gcm,
++        "aes-192-gcm" => NinjaMethod::Aes192Gcm,
++        "aes-256-gcm" => NinjaMethod::Aes256Gcm,
++        "chacha20-ietf-poly1305" => NinjaMethod::ChaCha20Poly1305,
++        _ => return quarantine("ninja: unsupported AEAD method"),
++    })
++}
++
++fn pass(f: &mut Fields<'_>, core: NinjaMethod) -> R<Option<NinjaPassOpts>> {
++    if !f.boolean("pass")? {
++        f.ignore("pass-opts", "Ninja Pass is disabled");
++        return Ok(None);
++    }
++    let Some(mut p) = f.sub("pass-opts")? else {
++        return Err(ConfigError::new("ninja pass requires pass-opts.password").into());
++    };
++    let password = required(&mut p, "password")?;
++    let name = p.string("method")?;
++    let padding_mode = match p.string("padding-mode")?.as_str() {
++        "min" => NinjaPaddingMode::Min,
++        "random" => NinjaPaddingMode::Random,
++        _ => NinjaPaddingMode::MinRandom,
++    };
++    let padding_random_max = p.i64("padding-random-max")?;
++    Ok(Some(NinjaPassOpts {
++        method: if name.is_empty() {
++            core
++        } else {
++            method(&name)?
++        },
++        password,
++        padding_mode,
++        padding_min: p.i64("padding-min")?.max(0) as u64,
++        padding_random_max: if padding_random_max <= 0 {
++            128
++        } else {
++            padding_random_max as u64
++        },
++    }))
++}
++
++fn tls(f: &mut Fields<'_>) -> R<TlsOpts> {
++    let mut tls = TlsOpts {
++        enabled: f.boolean("tls")?,
++        server_name: f.string("servername")?,
++        skip_cert_verify: f.boolean("skip-cert-verify")?,
++        ..Default::default()
++    };
++    if tls.enabled {
++        let profile = f.string("client-fingerprint")?.to_ascii_lowercase();
++        let (fingerprint, alpn) = match profile.as_str() {
++            "golang" => ("none", &["http/1.1"][..]),
++            "random" => ("random", &["http/1.1"][..]),
++            name @ ("firefox" | "safari" | "edge") => (name, &["h2", "http/1.1"][..]),
++            _ => ("chrome120", &["h2", "http/1.1"][..]),
++        };
++        // uTLS v1.6.7's browser presets override NextProtos; HelloChrome_Auto is Chrome 120.
++        tls.client_fingerprint = fingerprint.into();
++        tls.alpn = alpn.iter().map(|name| (*name).into()).collect();
++    } else {
++        f.ignore("client-fingerprint", "Ninja TLS is disabled");
++    }
++    f.ignore("alpn", "Ninja has a fixed ALPN policy");
++    Ok(tls)
++}
++
++fn ws(f: &mut Fields<'_>, server: &str, servername: &str) -> R<NinjaWsOpts> {
++    let default_host = if servername.is_empty() {
++        server
++    } else {
++        servername
++    };
++    let mut out = NinjaWsOpts {
++        path: "/".into(),
++        host: default_host.into(),
++    };
++    if let Some(mut ws) = f.sub("ws-opts")? {
++        let path = ws.string("path")?;
++        if !path.is_empty() {
++            out.path = path;
++        }
++        if let Some((_, host)) = ws
++            .string_map("headers")?
++            .into_iter()
++            .find(|(name, _)| name.eq_ignore_ascii_case("host"))
++            && !host.is_empty()
++        {
++            out.host = host;
++        }
++    }
++    Ok(out)
++}
+diff --git a/crates/config/src/proxy/parse/trojan.rs b/crates/config/src/proxy/parse/trojan.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e707cdd6d4aca08830194e531b50cdf78b7b1f4b
+--- /dev/null
++++ b/crates/config/src/proxy/parse/trojan.rs
+@@ -0,0 +1,68 @@
++use super::*;
++
++pub(super) fn parse_trojan(
++    f: &mut Fields<'_>,
++    caps: &Capabilities,
++    smux: &mut Option<SmuxOpts>,
++) -> R<TrojanOpts> {
++    let (server, port) = server_port(f)?;
++    let password = f.req_string("password")?;
++    let mpw = modifier(f)?;
++    let mut tls = tls_opts(f, "sni", caps)?;
++    tls.enabled = true;
++    if !mpw.is_empty() && tls.client_fingerprint.is_empty() {
++        tls.client_fingerprint = "chrome".to_string();
++    }
++    // The Go adapter checks the original string for the mux fallback, not the
++    // weakly converted password modifier. An explicit map always wins.
++    if smux.is_none() && matches!(f.raw("mpw"), Some(Value::String(text)) if !text.is_empty()) {
++        if !caps.smux {
++            return quarantine("option 'smux' is not implemented yet");
++        }
++        *smux = Some(SmuxOpts {
++            enabled: true,
++            protocol: "h2mux".to_string(),
++            ..SmuxOpts::default()
++        });
++    }
++    let network = f.string("network")?;
++    // mihomo's trojan speaks only ws and grpc; any other network is plain TCP.
++    let transport = match transport(f, &network, caps)? {
++        Transport::H2(_) | Transport::Http(_) => Transport::Tcp,
++        other => other,
++    };
++    let ss = match f.sub("ss-opts")? {
++        Some(mut o) => Some(TrojanSsOpts {
++            enabled: o.boolean("enabled")?,
++            method: o.string("method")?,
++            password: o.string("password")?,
++        }),
++        None => None,
++    };
++    Ok(TrojanOpts {
++        server,
++        port,
++        password,
++        mpw,
++        tls,
++        transport,
++        ss,
++    })
++}
++
++fn modifier(f: &mut Fields<'_>) -> R<String> {
++    match f.raw("mpw") {
++        Some(Value::Number(n)) if let Some(number) = n.as_f64().filter(|_| n.is_f64()) => {
++            // The weak Go decoder uses FormatFloat(value, 'E', -1, 64).
++            let scientific = format!("{number:E}");
++            let (mantissa, exponent) = scientific.rsplit_once('E').unwrap_or((&scientific, "0"));
++            let exponent = exponent.parse::<i32>().unwrap_or_default();
++            Ok(format!("{mantissa}E{exponent:+03}"))
++        }
++        Some(Value::Bool(_)) => Err(ConfigError::new(
++            "'mpw' expected type 'string', got unconvertible type 'bool'",
++        )
++        .into()),
++        _ => Ok(f.string("mpw")?),
++    }
++}
+diff --git a/crates/config/src/proxy/types.rs b/crates/config/src/proxy/types.rs
+index 58d723005fc45974f94a89359c18d6d07af92067..d3cad42dea0acfc9c5e4b2db071f68c39babe87a 100644
+--- a/crates/config/src/proxy/types.rs
++++ b/crates/config/src/proxy/types.rs
+@@ -1,5 +1,7 @@
+ use indexmap::IndexMap;
+ 
++use super::NinjaOpts;
++
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+ pub enum IpVersionPref {
+     #[default]
+@@ -339,6 +341,26 @@ pub struct VlessOpts {
+     pub packet_encoding: String,
+ }
+ 
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct X365Opts {
++    pub server: String,
++    pub port: u16,
++    pub uuid: String,
++    pub tls: TlsOpts,
++    pub transport: Transport,
++}
++
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct BlackstoneOpts {
++    pub server: String,
++    pub port: u16,
++    pub password: String,
++    pub session: String,
++    pub auth: String,
++    pub udp_over_tcp: bool,
++    pub udp_over_tcp_version: u8,
++}
++
+ #[derive(Clone, Debug, Default, PartialEq, Eq)]
+ pub struct TrojanSsOpts {
+     pub enabled: bool,
+@@ -351,6 +373,7 @@ pub struct TrojanOpts {
+     pub server: String,
+     pub port: u16,
+     pub password: String,
++    pub mpw: String,
+     pub tls: TlsOpts,
+     pub transport: Transport,
+     pub ss: Option<TrojanSsOpts>,
+@@ -646,12 +669,15 @@ pub enum ProxyKind {
+     Ss(SsOpts),
+     Vmess(Box<VmessOpts>),
+     Vless(Box<VlessOpts>),
++    X365(Box<X365Opts>),
++    Blackstone(Box<BlackstoneOpts>),
+     Trojan(Box<TrojanOpts>),
+     Hysteria2(Box<Hysteria2Opts>),
+     Tuic(Box<TuicOpts>),
+     AnyTls(Box<AnyTlsOpts>),
+     Socks5(Socks5Opts),
+     GostRelay(Box<GostRelayOpts>),
++    Ninja(Box<NinjaOpts>),
+     Http(HttpProxyOpts),
+     WireGuard(Box<WireGuardOpts>),
+     Masque(Box<MasqueOpts>),
+@@ -673,12 +699,15 @@ impl ProxyKind {
+             ProxyKind::Ss(_) => "ss",
+             ProxyKind::Vmess(_) => "vmess",
+             ProxyKind::Vless(_) => "vless",
++            ProxyKind::X365(_) => "x365",
++            ProxyKind::Blackstone(_) => "xhttp",
+             ProxyKind::Trojan(_) => "trojan",
+             ProxyKind::Hysteria2(_) => "hysteria2",
+             ProxyKind::Tuic(_) => "tuic",
+             ProxyKind::AnyTls(_) => "anytls",
+             ProxyKind::Socks5(_) => "socks5",
+             ProxyKind::GostRelay(_) => "gost-relay",
++            ProxyKind::Ninja(_) => "ninja",
+             ProxyKind::Http(_) => "http",
+             ProxyKind::WireGuard(_) => "wireguard",
+             ProxyKind::Masque(_) => "masque",
+@@ -703,12 +732,15 @@ impl ProxyKind {
+             ProxyKind::Ss(o) => Some((&o.server, o.port)),
+             ProxyKind::Vmess(o) => Some((&o.server, o.port)),
+             ProxyKind::Vless(o) => Some((&o.server, o.port)),
++            ProxyKind::X365(o) => Some((&o.server, o.port)),
++            ProxyKind::Blackstone(o) => Some((&o.server, o.port)),
+             ProxyKind::Trojan(o) => Some((&o.server, o.port)),
+             ProxyKind::Hysteria2(o) => Some((&o.server, o.port)),
+             ProxyKind::Tuic(o) => Some((&o.server, o.port)),
+             ProxyKind::AnyTls(o) => Some((&o.server, o.port)),
+             ProxyKind::Socks5(o) => Some((&o.server, o.port)),
+             ProxyKind::GostRelay(o) => Some((&o.server, o.port)),
++            ProxyKind::Ninja(o) => Some((&o.server, o.port)),
+             ProxyKind::Http(o) => Some((&o.server, o.port)),
+             ProxyKind::Hysteria(o) => Some((&o.server, o.port)),
+             ProxyKind::Ssr(o) => Some((&o.server, o.port)),
+diff --git a/crates/config/src/proxy/warn.rs b/crates/config/src/proxy/warn.rs
+index 1a5e87d6a61ff3890eee36da6d5871460ac13a58..2f1986734b40111c8aa92778d07f9d61545a7e78 100644
+--- a/crates/config/src/proxy/warn.rs
++++ b/crates/config/src/proxy/warn.rs
+@@ -38,6 +38,7 @@ fn tls_of(kind: &ProxyKind) -> Option<&TlsOpts> {
+     match kind {
+         ProxyKind::Vmess(o) => Some(&o.tls),
+         ProxyKind::Vless(o) => Some(&o.tls),
++        ProxyKind::X365(o) => Some(&o.tls),
+         ProxyKind::Trojan(o) => Some(&o.tls),
+         ProxyKind::Hysteria2(o) => Some(&o.tls),
+         ProxyKind::Tuic(o) => Some(&o.tls),
+@@ -53,6 +54,7 @@ fn transport_of(kind: &ProxyKind) -> Option<&Transport> {
+     match kind {
+         ProxyKind::Vmess(o) => Some(&o.transport),
+         ProxyKind::Vless(o) => Some(&o.transport),
++        ProxyKind::X365(o) => Some(&o.transport),
+         ProxyKind::Trojan(o) => Some(&o.transport),
+         _ => None,
+     }
+diff --git a/crates/config/tests/fastup.rs b/crates/config/tests/fastup.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b279104f01ffb3296ef78f5044d84ac677986bfd
+--- /dev/null
++++ b/crates/config/tests/fastup.rs
+@@ -0,0 +1,91 @@
++use concord_config::proxy::{ProxyDef, ProxyKind};
++use concord_config::{Capabilities, ProxyParse, parse_proxy};
++use serde_json::{Value, json};
++
++fn profile(extra: Value, caps: &Capabilities) -> ProxyParse {
++    let mut node = json!({
++        "name": "trojan-fixture", "type": "trojan", "server": "127.0.0.1",
++        "port": 443, "password": "fixture-password",
++    });
++    node.as_object_mut()
++        .unwrap()
++        .extend(extra.as_object().unwrap().clone());
++    parse_proxy(node.as_object().unwrap(), caps).unwrap()
++}
++
++fn def(extra: Value) -> Box<ProxyDef> {
++    let ProxyParse::Ok(def) = profile(extra, &Capabilities::full()) else {
++        panic!("expected supported Trojan fixture");
++    };
++    def
++}
++
++fn fingerprint(def: &ProxyDef) -> &str {
++    let ProxyKind::Trojan(trojan) = &def.kind else {
++        panic!("expected Trojan");
++    };
++    &trojan.tls.client_fingerprint
++}
++
++#[test]
++fn fastup_defaults_to_h2mux_only_without_a_mapping() {
++    for extra in [
++        json!({"mpw": "fixture-mpw"}),
++        json!({"mpw": "fixture-mpw", "smux": false}),
++        json!({"mpw": "fixture-mpw", "smux": null}),
++    ] {
++        let node = def(extra);
++        assert_eq!(fingerprint(&node), "chrome");
++        let mux = node.smux.as_ref().unwrap();
++        assert!(mux.enabled);
++        assert_eq!(mux.protocol, "h2mux");
++    }
++
++    for mux in [json!({}), json!({"enabled": false})] {
++        let node = def(json!({"mpw": "fixture-mpw", "smux": mux, "client-fingerprint": "none"}));
++        assert_eq!(fingerprint(&node), "none");
++        assert!(!node.smux.unwrap().enabled);
++    }
++    let node = def(
++        json!({"mpw": "fixture-mpw", "client-fingerprint": "firefox",
++                         "smux": {"enabled": true, "protocol": "yamux", "only-tcp": true}}),
++    );
++    assert_eq!(fingerprint(&node), "firefox");
++    let mux = node.smux.unwrap();
++    assert!(mux.enabled && mux.only_tcp);
++    assert_eq!(mux.protocol, "yamux");
++}
++
++#[test]
++fn fastup_does_not_change_stock_trojan_or_auto_mux_a_nonstring_modifier() {
++    for extra in [json!({}), json!({"mpw": ""}), json!({"mpw": null})] {
++        let node = def(extra);
++        assert_eq!(fingerprint(&node), "");
++        assert!(node.smux.is_none());
++    }
++    for (value, expected) in [(json!(42), "42"), (json!(0.0625), "6.25E-02")] {
++        let node = def(json!({"mpw": value, "client-fingerprint": ""}));
++        assert!(node.smux.is_none());
++        assert_eq!(fingerprint(&node), "chrome");
++        let ProxyKind::Trojan(trojan) = node.kind else {
++            panic!("expected Trojan");
++        };
++        assert_eq!(trojan.mpw, expected);
++    }
++}
++
++#[test]
++fn unsupported_fastup_mux_is_quarantined_instead_of_falling_back_to_bare_trojan() {
++    let caps = Capabilities::tier0();
++    assert!(matches!(
++        profile(json!({"mpw": "fixture-mpw"}), &caps),
++        ProxyParse::Quarantined { reason, .. } if reason.contains("smux")
++    ));
++    assert!(matches!(
++        profile(
++            json!({"mpw": "fixture-mpw", "smux": {"enabled": false}}),
++            &caps
++        ),
++        ProxyParse::Ok(_)
++    ));
++}
+diff --git a/crates/config/tests/ninja.rs b/crates/config/tests/ninja.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d542db0e6461479a3484340278dcb02da38d096b
+--- /dev/null
++++ b/crates/config/tests/ninja.rs
+@@ -0,0 +1,134 @@
++use concord_config::proxy::{NinjaMethod, NinjaPaddingMode, ProxyKind, proxy_warnings};
++use concord_config::{Capabilities, LoadOptions, ProxyDef, ProxyParse, load_str, parse_proxy};
++use serde_json::json;
++
++fn ninja_profile() -> &'static str {
++    r#"
++proxies:
++  - name: fixture
++    type: ninja
++    server: relay.example.test
++    port: 443
++    method: aes-128-gcm
++    password: fixture-core
++    node_password: fixture-node
++    network: tcp
++    tls: true
++    servername: front.example.test
++    skip-cert-verify: false
++    client-fingerprint: chrome
++    udp: true
++    pass: true
++    pass-opts:
++      method: aes-128-gcm
++      password: fixture-pass
++      padding_min: 7
++      padding_mode: min_random
++      padding_random_max: 19
++    ws-opts:
++      path: /unused
++      headers: {Host: ws.example.test}
++proxy-groups:
++  - {name: test-group, type: select, proxies: [fixture]}
++rules: ['MATCH,test-group']
++"#
++}
++
++fn from_map(value: serde_json::Value) -> ProxyDef {
++    let ProxyParse::Ok(def) =
++        parse_proxy(value.as_object().unwrap(), &Capabilities::full()).unwrap()
++    else {
++        panic!("Ninja fixture was quarantined");
++    };
++    *def
++}
++
++#[test]
++fn original_ninja_subscription_keys_normalize_to_tcp_tls_and_pass() {
++    let profile = load_str(ninja_profile(), &LoadOptions::default()).unwrap();
++    assert!(profile.quarantined.is_empty());
++    let def = profile
++        .proxies
++        .iter()
++        .find(|def| def.name == "fixture")
++        .unwrap();
++    assert!(!def.common.udp);
++    assert_eq!(def.kind.server(), Some(("relay.example.test", 443)));
++    assert!(
++        profile
++            .groups
++            .iter()
++            .any(|group| group.name == "test-group")
++    );
++    let warnings = proxy_warnings(def);
++    assert!(warnings.iter().any(|warning| warning.contains("TCP-only")));
++    assert!(
++        warnings
++            .iter()
++            .any(|warning| warning.contains("only with network: ws"))
++    );
++    let ProxyKind::Ninja(opts) = &def.kind else {
++        panic!("not Ninja")
++    };
++    assert!(opts.tls.enabled);
++    assert_eq!(opts.tls.server_name, "front.example.test");
++    assert_eq!(opts.tls.client_fingerprint, "chrome120");
++    assert_eq!(opts.tls.alpn, ["h2", "http/1.1"]);
++    assert_eq!(opts.method, NinjaMethod::Aes128Gcm);
++    assert_eq!(opts.node_password, "fixture-node");
++    assert!(opts.ws.is_none());
++    let pass = opts.pass.as_ref().unwrap();
++    assert_eq!(pass.method, NinjaMethod::Aes128Gcm);
++    assert_eq!(pass.password, "fixture-pass");
++    assert_eq!(pass.padding_mode, NinjaPaddingMode::MinRandom);
++    assert_eq!((pass.padding_min, pass.padding_random_max), (7, 19));
++    assert!(!format!("{opts:?}").contains("fixture-"));
++}
++
++#[test]
++fn ninja_ws_applies_only_host_and_path_and_pass_inherits_defaults() {
++    let def = from_map(
++        json!({"name":"n", "type":"ninja", "server":"relay.example.test", "port":443,
++        "method":"aes-192-gcm", "password":"p", "node-password":"n", "pass":true,
++        "pass-opts":{"password":"x", "padding_min":-4, "padding_random_max":-1},
++        "network":"WS", "servername":"front.example.test", "ws-opts":{"path":"/ws?ed=7", "headers":{"HOST":"override.example.test", "Ignored":"value"}},
++        "tls":true, "client-fingerprint":"Golang", "smux":{"enabled":true}}),
++    );
++    assert!(def.smux.is_none());
++    let ProxyKind::Ninja(opts) = def.kind else {
++        panic!("not Ninja")
++    };
++    let ws = opts.ws.unwrap();
++    assert_eq!(ws.path, "/ws?ed=7");
++    assert_eq!(ws.host, "override.example.test");
++    assert_eq!(opts.tls.client_fingerprint, "none");
++    assert_eq!(opts.tls.alpn, ["http/1.1"]);
++    let pass = opts.pass.unwrap();
++    assert_eq!(pass.method, NinjaMethod::Aes192Gcm);
++    assert_eq!(pass.padding_mode, NinjaPaddingMode::MinRandom);
++    assert_eq!((pass.padding_min, pass.padding_random_max), (0, 128));
++}
++
++#[test]
++fn ninja_malformed_auth_and_unavailable_methods_do_not_fallback_silently() {
++    let base = json!({"name":"n", "type":"ninja", "server":"relay.example.test", "port":443,
++        "method":"aes-256-gcm", "password":"p", "node_password":"n"});
++    let full = Capabilities::full();
++    assert!(full.proxy_types.contains(&"ninja"));
++    let mut node = base.clone();
++    node["pass"] = true.into();
++    assert!(parse_proxy(node.as_object().unwrap(), &full).is_err());
++    node = base.clone();
++    node["node_password"] = "".into();
++    assert!(parse_proxy(node.as_object().unwrap(), &full).is_err());
++    node = base.clone();
++    node["method"] = "unsupported".into();
++    assert!(matches!(
++        parse_proxy(node.as_object().unwrap(), &full).unwrap(),
++        ProxyParse::Quarantined { .. }
++    ));
++    assert!(matches!(
++        parse_proxy(base.as_object().unwrap(), &Capabilities::tier0()).unwrap(),
++        ProxyParse::Quarantined { .. }
++    ));
++}
+diff --git a/crates/proxy/Cargo.toml b/crates/proxy/Cargo.toml
+index 3bdedff273fe66ef2d5da55f1d2c55a0db85b740..48c2c6783cb1e116f3df7cf2472c9706fc29966a 100644
+--- a/crates/proxy/Cargo.toml
++++ b/crates/proxy/Cargo.toml
+@@ -42,9 +42,11 @@ sha2 = { workspace = true }
+ sha3 = { workspace = true }
+ md-5 = { workspace = true }
+ hmac = { workspace = true }
++hkdf = "0.12.4"
+ blake2 = { workspace = true }
+ blake3 = { workspace = true }
+ aes = { workspace = true }
++ctr = "0.9"
+ aes-gcm = { workspace = true }
+ x25519-dalek = { workspace = true }
+ chacha20poly1305 = { workspace = true }
+diff --git a/crates/proxy/src/anytls/mod.rs b/crates/proxy/src/anytls/mod.rs
+index 58c41da5ffcecd633d1c5e462ceb3dd1be2d7547..407ed3c350842054a0d71fcda848bb50e6f7e4bd 100644
+--- a/crates/proxy/src/anytls/mod.rs
++++ b/crates/proxy/src/anytls/mod.rs
+@@ -130,17 +130,28 @@ fn interval(seconds: u32) -> Duration {
+     }
+ }
+ 
+-pub(crate) fn build(
+-    def: &ProxyDef,
+-    opts: &AnyTlsOpts,
+-    ctx: &BuildCtx,
+-) -> Result<Arc<dyn Outbound>, BuildError> {
++fn shanlian_preamble(password: &str) -> Option<[u8; 32]> {
++    let mut credential = [0; 32];
++    hex::decode_to_slice(password.strip_suffix("#SL")?, &mut credential).ok()?;
++    Some(credential)
++}
++
++fn build_node(def: &ProxyDef, opts: &AnyTlsOpts, ctx: &BuildCtx) -> Result<AnyTls, BuildError> {
+     let mut tls = opts.tls.clone();
+     tls.enabled = true;
++    let shanlian = shanlian_preamble(&opts.password);
++    if shanlian.is_some() && tls.client_fingerprint.is_empty() {
++        tls.client_fingerprint = "chrome".to_string();
++    }
+     let link = simple_link(def, &opts.server, opts.port, &tls, ctx)?;
+-    let mut password = [0u8; 32];
+-    password.copy_from_slice(&Sha256::digest(opts.password.as_bytes()));
+-    Ok(Arc::new(AnyTls {
++    let (password, metadata) = match shanlian {
++        Some(preamble) => (preamble, "sing-anytls/0.0.11".to_string()),
++        None => (
++            Sha256::digest(opts.password.as_bytes()).into(),
++            opts.client_metadata.clone(),
++        ),
++    };
++    Ok(AnyTls {
+         info: info_for(
+             def,
+             OutboundKind::AnyTls,
+@@ -151,7 +162,7 @@ pub(crate) fn build(
+         link,
+         password,
+         padding: Arc::new(ArcSwap::from_pointee(Padding::default_scheme())),
+-        metadata: opts.client_metadata.clone(),
++        metadata,
+         pool: Pool::new(
+             opts.disable_reuse,
+             opts.min_idle_session as usize,
+@@ -160,5 +171,13 @@ pub(crate) fn build(
+         sessions: AtomicU64::new(0),
+         check_interval: interval(opts.idle_session_check_interval),
+         idle_timeout: interval(opts.idle_session_timeout),
+-    }))
++    })
++}
++
++pub(crate) fn build(
++    def: &ProxyDef,
++    opts: &AnyTlsOpts,
++    ctx: &BuildCtx,
++) -> Result<Arc<dyn Outbound>, BuildError> {
++    Ok(Arc::new(build_node(def, opts, ctx)?))
+ }
+diff --git a/crates/proxy/src/anytls/tests.rs b/crates/proxy/src/anytls/tests.rs
+index 12867c035e3fee24a375815e69554b9ca9c0847a..af6c16ef080bc66f1722028546a24e8988abfde2 100644
+--- a/crates/proxy/src/anytls/tests.rs
++++ b/crates/proxy/src/anytls/tests.rs
+@@ -10,16 +10,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
+ use concord_common::{Address, DialCx, Initiator, Outbound};
+ use concord_config::proxy::ProxyKind;
+ use concord_config::{Capabilities, ProxyParse, parse_proxy};
+-use concord_tls::TrustStore;
++use concord_tls::{ClientFingerprint, TrustStore};
+ use serde_json::json;
+-use tokio::io::AsyncReadExt;
++use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+ use tokio::net::TcpListener;
+ 
+ use crate::ctx::BuildCtx;
+ use crate::testing::{HeldLookup, test_env};
+ 
+-/// A TLS server that takes every connection and reads what comes without answering.
+-async fn silent_server() -> (u16, Arc<AtomicUsize>) {
++fn local_acceptor() -> tokio_rustls::TlsAcceptor {
+     let made = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+     let key = rustls::pki_types::PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
+     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+@@ -30,7 +29,12 @@ async fn silent_server() -> (u16, Arc<AtomicUsize>) {
+     .with_no_client_auth()
+     .with_single_cert(vec![made.cert.der().clone()], key.into())
+     .unwrap();
+-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
++    tokio_rustls::TlsAcceptor::from(Arc::new(config))
++}
++
++/// A TLS server that takes every connection and reads what comes without answering.
++async fn silent_server() -> (u16, Arc<AtomicUsize>) {
++    let acceptor = local_acceptor();
+     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+     let port = listener.local_addr().unwrap().port();
+     let accepted = Arc::new(AtomicUsize::new(0));
+@@ -93,3 +97,138 @@ async fn a_session_made_across_a_reset_is_not_kept() {
+     );
+     assert!(outcome.is_err());
+ }
++
++const MARKED: &str = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF#SL";
++
++fn variant(port: u16, password: &str, fingerprint: &str) -> super::AnyTls {
++    let raw = json!({
++        "name": "anytls-fixture", "type": "anytls", "server": "localhost", "port": port,
++        "password": password, "client-fingerprint": fingerprint, "client-metadata": "fixture-meta",
++        "sni": "localhost", "skip-cert-verify": true,
++    });
++    let ProxyParse::Ok(def) = parse_proxy(raw.as_object().unwrap(), &Capabilities::full()).unwrap()
++    else {
++        panic!("unexpected quarantine");
++    };
++    let ProxyKind::AnyTls(opts) = &def.kind else {
++        unreachable!()
++    };
++    super::build_node(&def, opts, &BuildCtx::new(TrustStore::new(b"", Vec::new()))).unwrap()
++}
++
++#[test]
++fn shanlian_requires_exact_marker_and_valid_hex_to_override_stock_anytls() {
++    let marked = variant(443, MARKED, "");
++    assert_eq!(
++        marked.link.tls.as_ref().unwrap().fingerprint(),
++        Some(ClientFingerprint::Chrome)
++    );
++    assert_eq!(marked.metadata, "sing-anytls/0.0.11");
++    assert_eq!(
++        marked.password,
++        [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]
++            .repeat(4)
++            .as_slice()
++    );
++    let pinned = variant(443, MARKED, "chrome120");
++    assert_eq!(
++        pinned.link.tls.as_ref().unwrap().fingerprint(),
++        Some(ClientFingerprint::Chrome120)
++    );
++    let disabled = variant(443, MARKED, "none");
++    assert_eq!(disabled.link.tls.as_ref().unwrap().fingerprint(), None);
++
++    for (password, expected) in [
++        (
++            "a".repeat(64),
++            "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb",
++        ),
++        (
++            "#SL".to_string(),
++            "db1fc7243afd5fc6d01e3325de3adfc485c123e96d5676880357f56251db9092",
++        ),
++        (
++            format!("{}#SL", "z".repeat(64)),
++            "a8462a2559009318fc27b829af0549e365a57a3537eb17a303d9b8e4a98fa708",
++        ),
++        (
++            format!("{}#sl", "a".repeat(64)),
++            "f30f1e57735932b753513286be3d5e6e7292353a08e4bf388110d1e51db54c1f",
++        ),
++    ] {
++        let stock = variant(443, &password, "");
++        assert_eq!(hex::encode(stock.password), expected);
++        assert_eq!(stock.metadata, "fixture-meta");
++        assert_eq!(stock.link.tls.as_ref().unwrap().fingerprint(), None);
++    }
++}
++
++async fn read_frame(io: &mut (impl AsyncRead + Unpin)) -> (u8, u32, Vec<u8>) {
++    let cmd = io.read_u8().await.unwrap();
++    let sid = io.read_u32().await.unwrap();
++    let mut body = vec![0; usize::from(io.read_u16().await.unwrap())];
++    io.read_exact(&mut body).await.unwrap();
++    (cmd, sid, body)
++}
++
++#[tokio::test]
++async fn shanlian_wire_uses_raw_preamble_and_fixed_metadata_over_native_tls() {
++    use std::time::Duration;
++
++    use super::frame::{CMD_PSH, CMD_SETTINGS, CMD_SYN, CMD_WASTE, frame};
++
++    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let outbound = variant(listener.local_addr().unwrap().port(), MARKED, "");
++    let acceptor = local_acceptor();
++    let peer = tokio::spawn(async move {
++        let (tcp, _) = listener.accept().await.unwrap();
++        let mut conn = acceptor.accept(tcp).await.unwrap();
++        let mut preamble = [0u8; 32];
++        conn.read_exact(&mut preamble).await.unwrap();
++        assert_eq!(
++            preamble,
++            [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]
++                .repeat(4)
++                .as_slice()
++        );
++        assert_eq!(conn.read_u16().await.unwrap(), 30);
++        let mut padding = [1; 30];
++        conn.read_exact(&mut padding).await.unwrap();
++        assert_eq!(padding, [0; 30]);
++
++        let (cmd, sid, settings) = read_frame(&mut conn).await;
++        assert_eq!((cmd, sid), (CMD_SETTINGS, 0));
++        let text = std::str::from_utf8(&settings).unwrap();
++        assert_eq!(
++            text,
++            "v=2\nclient=sing-anytls/0.0.11\npadding-md5=75cff2ad89aadf5e257059ee571ebe11"
++        );
++        assert_eq!(read_frame(&mut conn).await, (CMD_SYN, 1, Vec::new()));
++        let mut upload = Vec::new();
++        while upload.len() < b"\x03\x0cfixture.test\x01\xbbping".len() {
++            let (cmd, sid, data) = read_frame(&mut conn).await;
++            if cmd != CMD_WASTE {
++                assert_eq!((cmd, sid), (CMD_PSH, 1));
++                upload.extend(data);
++            }
++        }
++        assert_eq!(upload, b"\x03\x0cfixture.test\x01\xbbping");
++        conn.write_all(&frame(CMD_PSH, 1, b"pong")).await.unwrap();
++        conn.flush().await.unwrap();
++    });
++    let env = test_env();
++    let cx = DialCx::new(&env, Initiator::Direct, None);
++    tokio::time::timeout(Duration::from_secs(5), async {
++        let mut stream = outbound
++            .connect(&cx, &Address::new("fixture.test", 443))
++            .await
++            .unwrap();
++        stream.write_all(b"ping").await.unwrap();
++        let mut echoed = [0; 4];
++        stream.read_exact(&mut echoed).await.unwrap();
++        assert_eq!(&echoed, b"pong");
++    })
++    .await
++    .unwrap();
++    crate::testing::settled(peer).await;
++}
+diff --git a/crates/proxy/src/blackstone.rs b/crates/proxy/src/blackstone.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e6acab92970ab58b491efb3fa950ed4fa6534bb8
+--- /dev/null
++++ b/crates/proxy/src/blackstone.rs
+@@ -0,0 +1,365 @@
++use std::io;
++use std::pin::Pin;
++use std::sync::Arc;
++use std::task::{Context, Poll, ready};
++
++use aes::cipher::{KeyIvInit, StreamCipher};
++use async_trait::async_trait;
++use bytes::{Buf, BytesMut};
++use concord_common::{
++    Address, BoxStream, CoreError, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession,
++    Stream,
++};
++use concord_config::proxy::{BlackstoneOpts, ProxyDef};
++use md5::{Digest, Md5};
++use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
++
++use crate::addr_codec::SOCKS;
++use crate::ctx::{BuildCtx, BuildError};
++use crate::lazy::Kick;
++use crate::node::{Link, info_for};
++use crate::uot;
++use crate::util::invalid_data;
++
++const SESSION: usize = 68;
++const RANDOM_PREFIX: usize = 60;
++const IV: usize = 16;
++const MAX_PREFIX: usize = 64 * 1024;
++const MAX_WRITE: usize = 16 * 1024;
++const DEFAULT_KEY_ID: &str = "11cb12c8cf84e0568896a7f6bd61ab53";
++const MAGIC_LABEL: &[u8] = b"do not hack this protocol please";
++
++type Cipher = ctr::Ctr128BE<aes::Aes128>;
++
++struct Keys {
++    stream: [u8; 16],
++    marker: [u8; 16],
++    session: [u8; SESSION],
++    token: Vec<u8>,
++}
++
++impl Keys {
++    fn new(password: &str, session: &str, auth: &str) -> Result<Self, BuildError> {
++        let (key_id, key2) = password.split_once(':').unwrap_or((password, ""));
++        let key_id = if key_id.is_empty() {
++            DEFAULT_KEY_ID
++        } else {
++            key_id
++        };
++        let mut token = Vec::new();
++        if !key2.is_empty() {
++            let key2 =
++                hex::decode(key2.trim()).map_err(|_| BuildError::invalid("xhttp: invalid key2"))?;
++            let Some((&len, data)) = key2.split_first() else {
++                return Err(BuildError::invalid("xhttp: invalid key2 length"));
++            };
++            if len == 0 || usize::from(len) != data.len() {
++                return Err(BuildError::invalid("xhttp: invalid key2 length"));
++            }
++            token.extend_from_slice(data);
++        }
++        if !auth.trim().is_empty() {
++            token =
++                hex::decode(auth.trim()).map_err(|_| BuildError::invalid("xhttp: invalid auth"))?;
++        }
++        if !(1..=255).contains(&token.len()) {
++            return Err(BuildError::invalid(
++                "xhttp: auth must contain 1 to 255 bytes",
++            ));
++        }
++        let mut session_bytes = [0u8; SESSION];
++        hex::decode_to_slice(session.trim(), &mut session_bytes)
++            .map_err(|_| BuildError::invalid("xhttp: session must contain 68 bytes of hex"))?;
++        let stream = Md5::digest(key_id.as_bytes()).into();
++        let mut marker = Md5::new();
++        marker.update(key_id.as_bytes());
++        marker.update(MAGIC_LABEL);
++        Ok(Self {
++            stream,
++            marker: marker.finalize().into(),
++            session: session_bytes,
++            token,
++        })
++    }
++
++    fn cipher(&self, iv: &[u8; IV]) -> Cipher {
++        Cipher::new((&self.stream).into(), iv.into())
++    }
++}
++
++struct Wire {
++    inner: BoxStream,
++    keys: Arc<Keys>,
++    destination: Vec<u8>,
++    encrypt: Option<Cipher>,
++    decrypt: Option<Cipher>,
++    tx: Vec<u8>,
++    sent: usize,
++    rx: BytesMut,
++    scan_from: usize,
++    marker_at: Option<usize>,
++    read_failed: bool,
++    write_failed: bool,
++}
++
++impl Wire {
++    fn new(inner: BoxStream, keys: Arc<Keys>, dst: &Address) -> io::Result<Self> {
++        let mut destination = Vec::with_capacity(SOCKS.len(dst));
++        SOCKS.write(dst, &mut destination)?;
++        Ok(Self {
++            inner,
++            keys,
++            destination,
++            encrypt: None,
++            decrypt: None,
++            tx: Vec::new(),
++            sent: 0,
++            rx: BytesMut::new(),
++            scan_from: 0,
++            marker_at: None,
++            read_failed: false,
++            write_failed: false,
++        })
++    }
++
++    fn stage(&mut self, data: &[u8]) -> io::Result<()> {
++        if let Some(encrypt) = &mut self.encrypt {
++            self.tx.extend_from_slice(data);
++            return encrypt
++                .try_apply_keystream(&mut self.tx)
++                .map_err(|_| invalid_data("xhttp: CTR stream exhausted"));
++        }
++        let mut random = [0; RANDOM_PREFIX];
++        let mut iv = [0; IV];
++        rand::fill(&mut random);
++        rand::fill(&mut iv);
++        self.tx.extend_from_slice(&self.keys.session);
++        self.tx.extend_from_slice(&random);
++        self.tx.extend_from_slice(&self.keys.marker);
++        self.tx.push(self.keys.token.len() as u8);
++        self.tx.extend_from_slice(&self.keys.token);
++        self.tx.push(IV as u8);
++        self.tx.extend_from_slice(&iv);
++        let clear_at = self.tx.len();
++        self.tx.append(&mut self.destination);
++        self.tx.extend_from_slice(data);
++        let mut encrypt = self.keys.cipher(&iv);
++        encrypt
++            .try_apply_keystream(&mut self.tx[clear_at..])
++            .map_err(|_| invalid_data("xhttp: CTR stream exhausted"))?;
++        self.encrypt = Some(encrypt);
++        Ok(())
++    }
++
++    fn drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++        if self.write_failed {
++            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
++        }
++        while self.sent < self.tx.len() {
++            match ready!(Pin::new(&mut self.inner).poll_write(cx, &self.tx[self.sent..])) {
++                Ok(0) => {
++                    self.write_failed = true;
++                    return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
++                }
++                Ok(n) => self.sent += n,
++                Err(e) => {
++                    self.write_failed = true;
++                    return Poll::Ready(Err(e));
++                }
++            }
++        }
++        self.tx.clear();
++        self.sent = 0;
++        Poll::Ready(Ok(()))
++    }
++
++    fn parse_header(&mut self) -> io::Result<()> {
++        if self.marker_at.is_none() && self.rx.len() >= IV {
++            let last = (self.rx.len() - IV).min(MAX_PREFIX);
++            if self.scan_from <= last {
++                self.marker_at = self.rx[self.scan_from..last + IV]
++                    .windows(IV)
++                    .position(|w| w == self.keys.marker)
++                    .map(|offset| self.scan_from + offset);
++                self.scan_from = last + 1;
++            }
++        }
++        let Some(marker_at) = self.marker_at else {
++            if self.scan_from > MAX_PREFIX {
++                return Err(invalid_data("xhttp: response marker missing"));
++            }
++            return Ok(());
++        };
++        let token_at = marker_at + IV;
++        let Some(&token_len) = self.rx.get(token_at) else {
++            return Ok(());
++        };
++        let iv_at = token_at + 1 + usize::from(token_len);
++        let Some(&iv_len) = self.rx.get(iv_at) else {
++            return Ok(());
++        };
++        if usize::from(iv_len) != IV {
++            return Err(invalid_data("xhttp: invalid response IV length"));
++        }
++        let end = iv_at + 1 + IV;
++        let Some(iv) = self.rx.get(iv_at + 1..end) else {
++            return Ok(());
++        };
++        let iv: &[u8; IV] = iv
++            .try_into()
++            .map_err(|_| invalid_data("xhttp: invalid response IV"))?;
++        self.decrypt = Some(self.keys.cipher(iv));
++        self.rx.advance(end);
++        Ok(())
++    }
++}
++
++impl AsyncRead for Wire {
++    fn poll_read(
++        self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++        dst: &mut ReadBuf<'_>,
++    ) -> Poll<io::Result<()>> {
++        let this = self.get_mut();
++        if dst.remaining() == 0 {
++            return Poll::Ready(Ok(()));
++        }
++        if this.read_failed {
++            return Poll::Ready(Err(invalid_data("xhttp: invalid response")));
++        }
++        while this.decrypt.is_none() {
++            let mut chunk = [0; 4096];
++            let mut read = ReadBuf::new(&mut chunk);
++            ready!(Pin::new(&mut this.inner).poll_read(cx, &mut read))?;
++            if read.filled().is_empty() {
++                this.read_failed = true;
++                return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
++            }
++            this.rx.extend_from_slice(read.filled());
++            if let Err(err) = this.parse_header() {
++                this.read_failed = true;
++                return Poll::Ready(Err(err));
++            }
++        }
++        let Some(decrypt) = &mut this.decrypt else {
++            return Poll::Ready(Err(invalid_data("xhttp: missing cipher")));
++        };
++        if !this.rx.is_empty() {
++            let n = this.rx.len().min(dst.remaining());
++            let mut chunk = this.rx.split_to(n);
++            if decrypt.try_apply_keystream(&mut chunk).is_err() {
++                this.read_failed = true;
++                return Poll::Ready(Err(invalid_data("xhttp: CTR stream exhausted")));
++            }
++            dst.put_slice(&chunk);
++            return Poll::Ready(Ok(()));
++        }
++        let start = dst.filled().len();
++        ready!(Pin::new(&mut this.inner).poll_read(cx, dst))?;
++        if decrypt
++            .try_apply_keystream(&mut dst.filled_mut()[start..])
++            .is_err()
++        {
++            dst.set_filled(start);
++            this.read_failed = true;
++            return Poll::Ready(Err(invalid_data("xhttp: CTR stream exhausted")));
++        }
++        Poll::Ready(Ok(()))
++    }
++}
++
++impl AsyncWrite for Wire {
++    fn poll_write(
++        self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++        data: &[u8],
++    ) -> Poll<io::Result<usize>> {
++        let this = self.get_mut();
++        ready!(this.drain(cx))?;
++        if data.is_empty() && this.encrypt.is_some() {
++            return Poll::Ready(Ok(0));
++        }
++        let n = data.len().min(MAX_WRITE);
++        if let Err(err) = this.stage(&data[..n]) {
++            this.write_failed = true;
++            return Poll::Ready(Err(err));
++        }
++        match this.drain(cx) {
++            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
++            Poll::Pending if n == 0 => Poll::Pending,
++            _ => Poll::Ready(Ok(n)),
++        }
++    }
++    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++        let this = self.get_mut();
++        ready!(this.drain(cx))?;
++        Pin::new(&mut this.inner).poll_flush(cx)
++    }
++    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++        let this = self.get_mut();
++        ready!(this.drain(cx))?;
++        Pin::new(&mut this.inner).poll_shutdown(cx)
++    }
++}
++
++impl Stream for Wire {}
++
++struct Blackstone {
++    info: OutboundInfo,
++    keys: Arc<Keys>,
++    link: Link,
++    uot: u8,
++}
++
++impl Blackstone {
++    async fn open(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<Wire> {
++        let stream = self.link.open(cx).await?;
++        Wire::new(stream, self.keys.clone(), dst)
++    }
++}
++
++#[async_trait]
++impl Outbound for Blackstone {
++    fn info(&self) -> &OutboundInfo {
++        &self.info
++    }
++
++    async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
++        Ok(Box::new(Kick::new(self.open(cx, dst).await?)))
++    }
++
++    async fn associate(
++        &self,
++        cx: &DialCx<'_>,
++        hint: &Address,
++    ) -> io::Result<Arc<dyn PacketSession>> {
++        if !self.info.udp {
++            return Err(CoreError::UdpUnsupported(self.info.name.to_string()).into());
++        }
++        let stream = self.open(cx, &uot::destination(self.uot)).await?;
++        uot::session(Box::new(stream), self.uot, hint, self.link.tasks())
++    }
++}
++
++pub(crate) fn build(
++    def: &ProxyDef,
++    opts: &BlackstoneOpts,
++    ctx: &BuildCtx,
++) -> Result<Arc<dyn Outbound>, BuildError> {
++    let keys = Arc::new(Keys::new(&opts.password, &opts.session, &opts.auth)?);
++    Ok(Arc::new(Blackstone {
++        info: info_for(
++            def,
++            OutboundKind::Blackstone,
++            &opts.server,
++            opts.port,
++            def.common.udp && opts.udp_over_tcp,
++        ),
++        link: Link::plain(def, &opts.server, opts.port, &ctx.tasks),
++        uot: opts.udp_over_tcp_version,
++        keys,
++    }))
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/crates/proxy/src/blackstone/tests.rs b/crates/proxy/src/blackstone/tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a3a319b5b9c79aea555bdea5a1db75d6092215bc
+--- /dev/null
++++ b/crates/proxy/src/blackstone/tests.rs
+@@ -0,0 +1,110 @@
++use super::*;
++use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
++use tokio::time::{Duration, timeout};
++
++fn fixture_keys() -> Arc<Keys> {
++    Arc::new(Keys::new("fixture-key:02abcd", &"11".repeat(SESSION), "1234").unwrap())
++}
++
++#[test]
++fn mg_blackstone_config_and_ctr_vector() {
++    let keys = fixture_keys();
++    assert_eq!(&keys.token, &[0x12, 0x34]);
++    assert!(Keys::new("fixture-key:03abcd", &"11".repeat(SESSION), "1234").is_err());
++    assert!(Keys::new("fixture-key", "bad session", "1234").is_err());
++    let key: [u8; 16] = hex::decode("2b7e151628aed2a6abf7158809cf4f3c")
++        .unwrap()
++        .try_into()
++        .unwrap();
++    let iv: [u8; 16] = hex::decode("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")
++        .unwrap()
++        .try_into()
++        .unwrap();
++    let mut ciphertext =
++        hex::decode("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51").unwrap();
++    let mut cipher = Cipher::new((&key).into(), (&iv).into());
++    let (first, rest) = ciphertext.split_at_mut(11);
++    cipher.apply_keystream(first);
++    cipher.apply_keystream(rest);
++    assert_eq!(
++        hex::encode(ciphertext),
++        "874d6191b620e3261bef6864990db6ce9806f66b7970fdff8617187bb9fffdff"
++    );
++}
++
++#[tokio::test]
++async fn mg_blackstone_short_io_and_continuous_cipher() {
++    let keys = fixture_keys();
++    let dst = Address::new("fixture.invalid", 443);
++    let (io, mut remote) = duplex(19);
++    let mut client = Kick::new(Wire::new(Box::new(io), keys.clone(), &dst).unwrap());
++    let server = async move {
++        let prefix_len = SESSION + RANDOM_PREFIX + IV + 1 + keys.token.len() + 1 + IV;
++        let mut prefix = vec![0; prefix_len];
++        remote.read_exact(&mut prefix).await.unwrap();
++        assert_eq!(&prefix[..SESSION], &keys.session);
++        assert_eq!(
++            &prefix[SESSION + RANDOM_PREFIX..SESSION + RANDOM_PREFIX + IV],
++            &keys.marker
++        );
++        assert_eq!(
++            &prefix[SESSION + RANDOM_PREFIX + IV..prefix_len - 16],
++            &[2, 0x12, 0x34, 16]
++        );
++        let iv = prefix[prefix_len - IV..].try_into().unwrap();
++        let mut cipher = keys.cipher(iv);
++        let mut request = vec![0; SOCKS.len(&dst) + 4];
++        remote.read_exact(&mut request).await.unwrap();
++        cipher.apply_keystream(&mut request);
++        let (target, used) = SOCKS.parse(&request).unwrap().unwrap();
++        assert_eq!(target, dst);
++        assert_eq!(&request[used..], b"ping");
++        let mut more = [0u8; 4];
++        remote.read_exact(&mut more).await.unwrap();
++        cipher.apply_keystream(&mut more);
++        assert_eq!(&more, b"pong");
++        let reply_iv = [0x45; IV];
++        let mut reply = b"reply-on-both-sides".to_vec();
++        keys.cipher(&reply_iv).apply_keystream(&mut reply);
++        let mut packet = b"sample-prefix".to_vec();
++        packet.extend_from_slice(&keys.marker);
++        packet.extend_from_slice(&[0, IV as u8]);
++        packet.extend_from_slice(&reply_iv);
++        packet.extend_from_slice(&reply);
++        for piece in packet.chunks(7) {
++            remote.write_all(piece).await.unwrap();
++        }
++    };
++    let exchange = async {
++        client.write_all(b"ping").await.unwrap();
++        client.write_all(b"pong").await.unwrap();
++        client.flush().await.unwrap();
++        let mut response = Vec::new();
++        client.read_to_end(&mut response).await.unwrap();
++        assert_eq!(&response, b"reply-on-both-sides");
++    };
++    timeout(Duration::from_secs(3), async {
++        tokio::join!(server, exchange);
++    })
++    .await
++    .unwrap();
++}
++
++#[tokio::test]
++async fn mg_blackstone_bounds_invalid_response() {
++    let (io, mut remote) = duplex(8192);
++    let mut wire = Wire::new(Box::new(io), fixture_keys(), &Address::new("127.0.0.1", 1)).unwrap();
++    let send = async {
++        let _ = remote.write_all(&vec![0; MAX_PREFIX + IV + 1]).await;
++    };
++    let receive = async {
++        let mut buf = [0; 1];
++        let error = wire.read_exact(&mut buf).await.unwrap_err();
++        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
++    };
++    timeout(Duration::from_secs(3), async {
++        tokio::join!(send, receive);
++    })
++    .await
++    .unwrap();
++}
+diff --git a/crates/proxy/src/build.rs b/crates/proxy/src/build.rs
+index 4b35bac40e598766ca0a1097dc18b58d8e5f1a7d..f5e7f64e0b1765ecd1e9dcdb9c4eb14e1cec664f 100644
+--- a/crates/proxy/src/build.rs
++++ b/crates/proxy/src/build.rs
+@@ -12,7 +12,10 @@ use crate::reject::Reject;
+ /// One arm per protocol module; a new protocol adds a module and a line here.
+ pub fn build_outbound(def: &ProxyDef, ctx: &BuildCtx) -> Result<Arc<dyn Outbound>, BuildError> {
+     let outbound = build_kind(def, ctx)?;
+-    if outbound.info().kind == OutboundKind::Rematch {
++    if matches!(
++        outbound.info().kind,
++        OutboundKind::Rematch | OutboundKind::Ninja
++    ) {
+         return Ok(outbound);
+     }
+     match def.smux.as_ref().filter(|smux| smux.enabled) {
+@@ -38,7 +41,10 @@ fn build_kind(def: &ProxyDef, ctx: &BuildCtx) -> Result<Arc<dyn Outbound>, Build
+         ProxyKind::Ss(opts) => crate::ss::build(def, opts, ctx),
+         ProxyKind::Vmess(opts) => crate::vmess::build(def, opts, ctx),
+         ProxyKind::Vless(opts) => crate::vless::build(def, opts, ctx),
++        ProxyKind::X365(opts) => crate::x365::build(def, opts, ctx),
++        ProxyKind::Blackstone(opts) => crate::blackstone::build(def, opts, ctx),
+         ProxyKind::Trojan(opts) => crate::trojan::build(def, opts, ctx),
++        ProxyKind::Ninja(opts) => crate::ninja::build(def, opts, ctx),
+         ProxyKind::Hysteria(opts) => crate::hysteria::build(def, opts, ctx),
+         ProxyKind::Hysteria2(opts) => crate::hysteria2::build(def, opts, ctx),
+         ProxyKind::Tuic(opts) => crate::tuic::build(def, opts, ctx),
+diff --git a/crates/proxy/src/capabilities.rs b/crates/proxy/src/capabilities.rs
+index f260d03e0bf5a6b43010596b2e068f57df1f64d4..dda8678a49a12b00b789c1b315e8063ac19da827 100644
+--- a/crates/proxy/src/capabilities.rs
++++ b/crates/proxy/src/capabilities.rs
+@@ -40,8 +40,10 @@ mod tests {
+             "vmess" => {
+                 json!({"uuid": "b831381d-6324-4d53-ad4f-8cda48b30811", "cipher": "auto", "alterId": 0})
+             }
+-            "vless" => json!({"uuid": "b831381d-6324-4d53-ad4f-8cda48b30811"}),
++            "vless" | "x365" => json!({"uuid": "b831381d-6324-4d53-ad4f-8cda48b30811"}),
++            "xhttp" => json!({"password": "fixture", "sess": "00".repeat(68), "auth": "01"}),
+             "trojan" | "anytls" => json!({"password": "p"}),
++            "ninja" => json!({"method": "aes-128-gcm", "password": "p", "node_password": "n"}),
+             "hysteria" => json!({"up": "10", "down": "10"}),
+             "hysteria2" => json!({"password": "p"}),
+             "tuic" => json!({"uuid": "b831381d-6324-4d53-ad4f-8cda48b30811", "password": "p"}),
+diff --git a/crates/proxy/src/lib.rs b/crates/proxy/src/lib.rs
+index 30e01685a0534eca242c21f5e5726212017274f6..17100e3f2a1fb8bf88f01fbe824ab2f37970e209 100644
+--- a/crates/proxy/src/lib.rs
++++ b/crates/proxy/src/lib.rs
+@@ -2,6 +2,7 @@
+ 
+ mod addr_codec;
+ mod anytls;
++mod blackstone;
+ mod build;
+ pub mod builtin;
+ mod capabilities;
+@@ -17,6 +18,7 @@ mod lazy;
+ mod link;
+ mod masque;
+ mod mieru;
++mod ninja;
+ mod node;
+ mod quic;
+ mod reject;
+@@ -38,6 +40,7 @@ mod util;
+ mod vless;
+ mod vmess;
+ mod wireguard;
++mod x365;
+ 
+ #[cfg(test)]
+ mod testing;
+diff --git a/crates/proxy/src/ninja/core.rs b/crates/proxy/src/ninja/core.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4ac2901c26e5756d7aafb0262257fb8132abad18
+--- /dev/null
++++ b/crates/proxy/src/ninja/core.rs
+@@ -0,0 +1,216 @@
++use std::io;
++use std::sync::Arc;
++use std::time::UNIX_EPOCH;
++
++use concord_config::proxy::NinjaPaddingMode;
++
++use super::crypto::{Cipher, CoreKeys, TOKEN_LEN, fill_padding, random};
++use super::pass::{Padding, PassWrite};
++use super::record::{
++    CHUNK_LEN, Decode, Encode, Lengths, MAX_BODY, Reader, TAG_LEN, header, invalid, word,
++};
++use crate::ctx::Clock;
++
++const META_LEN: usize = 12;
++const RESPONSE_LEN: usize = 1 + TOKEN_LEN + 8 + 2 + 2;
++const MAX_CHUNK: usize = 0x3fff;
++const MAX_FIRST_PAYLOAD: usize = MAX_BODY - 64;
++const CORE_PADDING: Padding = Padding {
++    mode: NinjaPaddingMode::MinRandom,
++    min: 64,
++    max: 256,
++};
++
++pub(super) struct CoreWrite {
++    keys: Arc<CoreKeys>,
++    clock: Clock,
++    destination: Option<Vec<u8>>,
++    cipher: Option<Cipher>,
++    pass: Option<PassWrite>,
++}
++
++impl CoreWrite {
++    pub(super) fn new(
++        keys: Arc<CoreKeys>,
++        clock: Clock,
++        destination: Vec<u8>,
++        pass: Option<PassWrite>,
++    ) -> Self {
++        Self {
++            keys,
++            clock,
++            destination: Some(destination),
++            cipher: None,
++            pass,
++        }
++    }
++
++    fn write_head(
++        &mut self,
++        out: &mut Vec<u8>,
++        addr: &[u8],
++        pad: usize,
++        payload: &[u8],
++    ) -> io::Result<()> {
++        let start = out.len();
++        out.resize(start + self.keys.salt_len(), 0);
++        let salt = out.get_mut(start..).ok_or_else(|| invalid("salt bounds"))?;
++        random(salt)?;
++        let mut cipher = self.keys.cipher(salt)?;
++        let token = self.keys.token(salt)?;
++        out.extend_from_slice(&token);
++
++        let first_block = addr.len() + 2 + pad + payload.len();
++        let time = (self.clock)()
++            .duration_since(UNIX_EPOCH)
++            .unwrap_or_default()
++            .as_millis() as u64;
++        let head = out.len();
++        out.extend_from_slice(&[0, 1]);
++        out.extend_from_slice(&time.to_be_bytes());
++        out.extend_from_slice(
++            &u16::try_from(first_block)
++                .map_err(|_| invalid("first block too large"))?
++                .to_be_bytes(),
++        );
++        cipher.seal(out, head)?;
++
++        let body = out.len();
++        out.extend_from_slice(addr);
++        out.extend_from_slice(
++            &u16::try_from(pad)
++                .map_err(|_| invalid("padding too large"))?
++                .to_be_bytes(),
++        );
++        fill_padding(out, pad)?;
++        out.extend_from_slice(payload);
++        cipher.seal(out, body)?;
++        self.cipher = Some(cipher);
++        Ok(())
++    }
++
++    fn write_chunk(&mut self, out: &mut Vec<u8>, pad: usize, payload: &[u8]) -> io::Result<()> {
++        let cipher = self
++            .cipher
++            .as_mut()
++            .ok_or_else(|| invalid("request state"))?;
++        let head = out.len();
++        out.extend_from_slice(&header(payload.len() + pad, pad)?);
++        cipher.seal(out, head)?;
++        let body = out.len();
++        out.extend_from_slice(payload);
++        fill_padding(out, pad)?;
++        cipher.seal(out, body)
++    }
++}
++
++impl Encode for CoreWrite {
++    fn is_fresh(&self) -> bool {
++        self.destination.is_some()
++    }
++
++    fn encode(&mut self, out: &mut Vec<u8>, data: &[u8]) -> io::Result<usize> {
++        let destination = self.destination.take();
++        let (wire_overhead, max_payload) = if let Some(addr) = &destination {
++            (
++                self.keys.salt_len() + TOKEN_LEN + META_LEN + 2 * TAG_LEN + addr.len() + 2,
++                MAX_FIRST_PAYLOAD,
++            )
++        } else {
++            (CHUNK_LEN + 2 * TAG_LEN, MAX_CHUNK)
++        };
++        let pad = CORE_PADDING.amount(MAX_BODY);
++        let payload_cap = if let Some(pass) = &self.pass {
++            pass.capacity().checked_sub(wire_overhead + pad)
++        } else if let Some(addr) = &destination {
++            MAX_BODY.checked_sub(addr.len() + 2 + pad)
++        } else {
++            MAX_BODY.checked_sub(pad)
++        }
++        .ok_or_else(|| invalid("frame overhead exceeds capacity"))?;
++        let take = data.len().min(payload_cap).min(max_payload);
++        let data = data.get(..take).ok_or_else(|| invalid("payload bounds"))?;
++        let tail = self
++            .pass
++            .as_mut()
++            .map(|p| p.open_record(out, wire_overhead + pad + take))
++            .transpose()?;
++        if let Some(addr) = destination {
++            self.write_head(out, &addr, pad, data)?;
++        } else {
++            self.write_chunk(out, pad, data)?;
++        }
++        if let (Some(pass), Some(tail)) = (&mut self.pass, tail) {
++            pass.finish_record(out, tail)?;
++        }
++        Ok(take)
++    }
++}
++
++pub(super) struct CoreRead {
++    keys: Arc<CoreKeys>,
++    salt: [u8; 32],
++    cipher: Option<Cipher>,
++}
++
++impl CoreRead {
++    pub(super) fn reader(keys: Arc<CoreKeys>) -> Reader<Self> {
++        let len = keys.salt_len();
++        Reader::new(
++            Self {
++                keys,
++                salt: [0; 32],
++                cipher: None,
++            },
++            len,
++        )
++    }
++
++    fn cipher(&mut self) -> io::Result<&mut Cipher> {
++        self.cipher
++            .as_mut()
++            .ok_or_else(|| invalid("response state"))
++    }
++}
++
++impl Decode for CoreRead {
++    fn salt(&mut self, data: &[u8]) -> io::Result<()> {
++        self.salt
++            .get_mut(..data.len())
++            .ok_or_else(|| invalid("response salt length"))?
++            .copy_from_slice(data);
++        self.cipher = Some(self.keys.cipher(data)?);
++        Ok(())
++    }
++
++    fn header_len(&self, first: bool) -> usize {
++        if first { RESPONSE_LEN } else { CHUNK_LEN }
++    }
++
++    fn open_header(&mut self, data: &mut [u8], first: bool) -> io::Result<Lengths> {
++        let plain = self.cipher()?.open(data)?;
++        if first {
++            if plain.first() != Some(&2) {
++                return Err(invalid("invalid response role"));
++            }
++            let salt = self
++                .salt
++                .get(..self.keys.salt_len())
++                .ok_or_else(|| invalid("response salt length"))?;
++            let token = plain
++                .get(1..1 + TOKEN_LEN)
++                .ok_or_else(|| invalid("short response token"))?;
++            self.keys.authenticate(salt, token)?;
++            Lengths::new(
++                word(plain, RESPONSE_LEN - 4)?,
++                word(plain, RESPONSE_LEN - 2)?,
++            )
++        } else {
++            Lengths::new(word(plain, 0)?, word(plain, 2)?)
++        }
++    }
++
++    fn open_body(&mut self, data: &mut [u8]) -> io::Result<()> {
++        self.cipher()?.open(data).map(|_| ())
++    }
++}
+diff --git a/crates/proxy/src/ninja/crypto.rs b/crates/proxy/src/ninja/crypto.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..610f65a7ad86ba4cf6617237d64df74d11273301
+--- /dev/null
++++ b/crates/proxy/src/ninja/crypto.rs
+@@ -0,0 +1,221 @@
++use std::io;
++
++use aes::cipher::{Block, BlockEncrypt, KeyInit};
++use aws_lc_rs::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
++use concord_config::proxy::{NinjaMethod, NinjaPassOpts};
++use hkdf::SimpleHkdf;
++use sha3::digest::{ExtendableOutput, Update, XofReader};
++use sha3::{Digest, Sha3_512, Shake128, Shake128Reader};
++
++use super::record::invalid;
++
++const PSK_CONTEXT: &str = "de6dbaddc4e0dbaaeb65778b44e6fdac";
++const SUBKEY_CONTEXT: &str = "52386811679ea908c4a2b02f367c472c";
++const TOKEN_CONTEXT: &str = "e14d197ae519bdd2d9a75ae94df7e208";
++const PASS_CONTEXT: [u8; 32] = [
++    0xd8, 0xb8, 0xc0, 0x66, 0xc1, 0x0e, 0x8b, 0x0d, 0x1b, 0x1b, 0xa3, 0xad, 0x1f, 0x7d, 0xe1, 0x52,
++    0x56, 0x25, 0xd0, 0x3f, 0x9d, 0x9f, 0x68, 0x2f, 0x1b, 0xd6, 0x09, 0x7b, 0x13, 0xa2, 0x2b, 0x38,
++];
++pub(super) const TOKEN_LEN: usize = 16;
++pub(super) const PASS_SALT_LEN: usize = aead::NONCE_LEN;
++
++fn algorithm(method: NinjaMethod) -> &'static aead::Algorithm {
++    match method {
++        NinjaMethod::Aes128Gcm => &aead::AES_128_GCM,
++        NinjaMethod::Aes192Gcm => &aead::AES_192_GCM,
++        NinjaMethod::Aes256Gcm => &aead::AES_256_GCM,
++        NinjaMethod::ChaCha20Poly1305 => &aead::CHACHA20_POLY1305,
++    }
++}
++
++pub(super) fn random(out: &mut [u8]) -> io::Result<()> {
++    aws_lc_rs::rand::fill(out).map_err(|_| io::Error::other("ninja: entropy unavailable"))
++}
++
++pub(super) fn fill_padding(out: &mut Vec<u8>, pad: usize) -> io::Result<()> {
++    if pad == 0 {
++        return Ok(());
++    }
++    let offset = out.len();
++    out.resize(offset + pad, 0);
++    random(out.get_mut(offset..).ok_or_else(|| invalid("padding"))?)
++}
++
++pub(super) struct Cipher {
++    key: LessSafeKey,
++    origin: [u8; aead::NONCE_LEN],
++    nonce: Option<[u8; aead::NONCE_LEN]>,
++}
++
++impl Cipher {
++    fn new(
++        algo: &'static aead::Algorithm,
++        key: &[u8],
++        nonce: [u8; aead::NONCE_LEN],
++    ) -> io::Result<Self> {
++        let key = UnboundKey::new(algo, key).map_err(|_| invalid("AEAD key"))?;
++        Ok(Self {
++            key: LessSafeKey::new(key),
++            origin: nonce,
++            nonce: Some(nonce),
++        })
++    }
++
++    fn next(&mut self) -> io::Result<Nonce> {
++        let current = self.nonce.ok_or_else(|| invalid("nonce exhausted"))?;
++        let mut next = current;
++        for byte in &mut next {
++            *byte = byte.wrapping_add(1);
++            if *byte != 0 {
++                break;
++            }
++        }
++        self.nonce = (next != self.origin).then_some(next);
++        Ok(Nonce::assume_unique_for_key(current))
++    }
++
++    pub(super) fn seal(&mut self, out: &mut Vec<u8>, start: usize) -> io::Result<()> {
++        let nonce = self.next()?;
++        let tag = self
++            .key
++            .seal_in_place_separate_tag(
++                nonce,
++                Aad::empty(),
++                out.get_mut(start..)
++                    .ok_or_else(|| invalid("record bounds"))?,
++            )
++            .map_err(|_| io::Error::other("ninja: AEAD seal failed"))?;
++        out.extend_from_slice(tag.as_ref());
++        Ok(())
++    }
++
++    pub(super) fn open<'a>(&mut self, in_out: &'a mut [u8]) -> io::Result<&'a [u8]> {
++        let nonce = self.next()?;
++        self.key
++            .open_in_place(nonce, Aad::empty(), in_out)
++            .map(|plain| &*plain)
++            .map_err(|_| invalid("record authentication failed"))
++    }
++}
++
++fn derive(context: &str, psk: &[u8], salt: &[u8]) -> [u8; 32] {
++    let mut h = blake3::Hasher::new_derive_key(context);
++    h.update(psk).update(salt);
++    *h.finalize().as_bytes()
++}
++
++pub(super) struct CoreKeys {
++    method: NinjaMethod,
++    psk: [u8; 32],
++    node_psk: [u8; 32],
++}
++
++impl CoreKeys {
++    pub(super) fn new(method: NinjaMethod, password: &str, node_password: &str) -> Self {
++        Self {
++            method,
++            psk: blake3::derive_key(PSK_CONTEXT, password.as_bytes()),
++            node_psk: blake3::derive_key(PSK_CONTEXT, node_password.as_bytes()),
++        }
++    }
++
++    pub(super) fn salt_len(&self) -> usize {
++        algorithm(self.method).key_len()
++    }
++
++    pub(super) fn cipher(&self, salt: &[u8]) -> io::Result<Cipher> {
++        let len = self.salt_len();
++        let key = derive(SUBKEY_CONTEXT, part(&self.psk, len)?, salt);
++        Cipher::new(
++            algorithm(self.method),
++            part(&key, len)?,
++            [0; aead::NONCE_LEN],
++        )
++    }
++
++    pub(super) fn token(&self, salt: &[u8]) -> io::Result<[u8; TOKEN_LEN]> {
++        let len = self.salt_len();
++        let key = derive(TOKEN_CONTEXT, part(&self.node_psk, len)?, salt);
++        let digest = blake3::hash(part(&self.psk, len)?);
++        let mut block = Block::<aes::Aes128>::default();
++        block.copy_from_slice(part(digest.as_bytes(), TOKEN_LEN)?);
++        match self.method {
++            NinjaMethod::Aes128Gcm => aes::Aes128::new_from_slice(part(&key, len)?)
++                .map_err(|_| invalid("token key"))?
++                .encrypt_block(&mut block),
++            NinjaMethod::Aes192Gcm => aes::Aes192::new_from_slice(part(&key, len)?)
++                .map_err(|_| invalid("token key"))?
++                .encrypt_block(&mut block),
++            NinjaMethod::Aes256Gcm | NinjaMethod::ChaCha20Poly1305 => {
++                aes::Aes256::new_from_slice(&key)
++                    .map_err(|_| invalid("token key"))?
++                    .encrypt_block(&mut block)
++            }
++        };
++        Ok(block.into())
++    }
++
++    pub(super) fn authenticate(&self, salt: &[u8], token: &[u8]) -> io::Result<()> {
++        aws_lc_rs::constant_time::verify_slices_are_equal(&self.token(salt)?, token)
++            .map_err(|_| invalid("response token authentication failed"))
++    }
++}
++
++pub(super) struct PassKeys {
++    method: NinjaMethod,
++    psk: [u8; 64],
++    pub(super) token: [u8; TOKEN_LEN],
++}
++
++impl PassKeys {
++    pub(super) fn new(opts: &NinjaPassOpts) -> io::Result<Self> {
++        let psk: [u8; 64] = Sha3_512::digest(opts.password.as_bytes()).into();
++        let mut token = [0; TOKEN_LEN];
++        hkdf(
++            part(&psk, algorithm(opts.method).key_len())?,
++            &PASS_CONTEXT,
++            opts.password.as_bytes(),
++            &mut token,
++        )?;
++        Ok(Self {
++            method: opts.method,
++            psk,
++            token,
++        })
++    }
++
++    pub(super) fn session(
++        &self,
++        salt: [u8; PASS_SALT_LEN],
++    ) -> io::Result<(Cipher, Shake128Reader)> {
++        let algo = algorithm(self.method);
++        let len = algo.key_len();
++        let mut key = [0; 32];
++        let key = key
++            .get_mut(..len)
++            .ok_or_else(|| invalid("Pass key length"))?;
++        hkdf(part(&self.psk, len)?, &salt, &PASS_CONTEXT, key)?;
++        let mut mask = Shake128::default();
++        mask.update(&salt);
++        mask.update(key);
++        Ok((Cipher::new(algo, key, salt)?, mask.finalize_xof()))
++    }
++}
++
++fn hkdf(psk: &[u8], salt: &[u8], info: &[u8], out: &mut [u8]) -> io::Result<()> {
++    SimpleHkdf::<Sha3_512>::new(Some(salt), psk)
++        .expand(info, out)
++        .map_err(|_| invalid("Pass HKDF output length"))
++}
++
++pub(super) fn part(data: &[u8], len: usize) -> io::Result<&[u8]> {
++    data.get(..len).ok_or_else(|| invalid("short field"))
++}
++
++pub(super) fn mask_header(mask: &mut Shake128Reader, header: &mut [u8; 4]) {
++    let mut bytes = [0; 4];
++    XofReader::read(mask, &mut bytes);
++    for (byte, mask) in header.iter_mut().zip(bytes) {
++        *byte ^= mask;
++    }
++}
+diff --git a/crates/proxy/src/ninja/mod.rs b/crates/proxy/src/ninja/mod.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4dee3424e57902b590e7782609050639c8000f18
+--- /dev/null
++++ b/crates/proxy/src/ninja/mod.rs
+@@ -0,0 +1,160 @@
++mod core;
++mod crypto;
++mod pass;
++mod record;
++
++use std::io;
++use std::pin::Pin;
++use std::sync::Arc;
++use std::task::{Context, Poll};
++
++use async_trait::async_trait;
++use concord_common::layered::{Layered, ReadLayer};
++use concord_common::{
++    Address, BoxStream, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession,
++};
++use concord_config::proxy::{NinjaOpts, ProxyDef};
++use concord_transport::{Layer, TransportStack};
++use tokio::io::{AsyncRead, ReadBuf};
++
++use self::core::{CoreRead, CoreWrite};
++use self::crypto::{CoreKeys, PassKeys};
++use self::pass::{Padding, PassRead, PassWrite};
++use self::record::{Reader, Writer};
++use crate::addr_codec::SOCKS;
++use crate::ctx::{BuildCtx, BuildError, Clock};
++use crate::lazy::Kick;
++use crate::link::simple_link;
++use crate::node::{Link, info_for};
++
++pub(crate) fn build(
++    def: &ProxyDef,
++    opts: &NinjaOpts,
++    ctx: &BuildCtx,
++) -> Result<Arc<dyn Outbound>, BuildError> {
++    let mut link = simple_link(def, &opts.server, opts.port, &opts.tls, ctx)?;
++    if let Some(ws) = &opts.ws {
++        link.transport_host.clone_from(&ws.host);
++        link.stack = TransportStack::new(
++            vec![Layer::NinjaWs {
++                path: ws.path.clone(),
++            }],
++            ctx.tasks.clone(),
++        );
++    }
++    let pass = opts
++        .pass
++        .as_ref()
++        .map(|p| PassKeys::new(p).map(|keys| (Arc::new(keys), Padding::from(p))))
++        .transpose()
++        .map_err(|err| BuildError::invalid(err.to_string()))?;
++    Ok(Arc::new(Ninja {
++        info: info_for(def, OutboundKind::Ninja, &opts.server, opts.port, false),
++        link,
++        keys: Arc::new(CoreKeys::new(
++            opts.method,
++            &opts.password,
++            &opts.node_password,
++        )),
++        pass,
++        clock: ctx.clock.clone(),
++    }))
++}
++
++struct Ninja {
++    info: OutboundInfo,
++    link: Link,
++    keys: Arc<CoreKeys>,
++    pass: Option<(Arc<PassKeys>, Padding)>,
++    clock: Clock,
++}
++
++#[async_trait]
++impl Outbound for Ninja {
++    fn info(&self) -> &OutboundInfo {
++        &self.info
++    }
++
++    async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
++        if dst.domain().is_some_and(str::is_empty) {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidInput,
++                "ninja: empty destination",
++            ));
++        }
++        let mut addr = Vec::new();
++        SOCKS.write(dst, &mut addr)?;
++        let io = self.link.open(cx).await?;
++        Ok(wrap(
++            io,
++            self.keys.clone(),
++            self.pass.clone(),
++            self.clock.clone(),
++            addr,
++        ))
++    }
++
++    async fn associate(&self, _: &DialCx<'_>, _: &Address) -> io::Result<Arc<dyn PacketSession>> {
++        Err(io::Error::new(
++            io::ErrorKind::Unsupported,
++            "ninja: UDP is not supported",
++        ))
++    }
++}
++
++fn wrap(
++    io: BoxStream,
++    keys: Arc<CoreKeys>,
++    pass: Option<(Arc<PassKeys>, Padding)>,
++    clock: Clock,
++    addr: Vec<u8>,
++) -> BoxStream {
++    let reader = Incoming {
++        core: CoreRead::reader(keys.clone()),
++        pass: pass
++            .as_ref()
++            .map(|(keys, _)| PassRead::reader(keys.clone())),
++    };
++    let pass = pass.map(|(keys, pad)| PassWrite::new(keys, pad));
++    let writer = Writer::new(CoreWrite::new(keys, clock, addr, pass));
++    Box::new(Kick::new(Layered::new(io, reader, writer)))
++}
++
++struct Incoming {
++    core: Reader<CoreRead>,
++    pass: Option<Reader<PassRead>>,
++}
++
++impl ReadLayer for Incoming {
++    fn poll_read<R: AsyncRead + Unpin + ?Sized>(
++        &mut self,
++        io: &mut R,
++        cx: &mut Context<'_>,
++        buf: &mut ReadBuf<'_>,
++    ) -> Poll<io::Result<()>> {
++        if let Some(pass) = &mut self.pass {
++            self.core.poll_read(&mut OverPass { io, pass }, cx, buf)
++        } else {
++            self.core.poll_read(io, cx, buf)
++        }
++    }
++}
++
++struct OverPass<'a, R: ?Sized> {
++    io: &'a mut R,
++    pass: &'a mut Reader<PassRead>,
++}
++
++impl<R: AsyncRead + Unpin + ?Sized> AsyncRead for OverPass<'_, R> {
++    fn poll_read(
++        self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++        buf: &mut ReadBuf<'_>,
++    ) -> Poll<io::Result<()>> {
++        let this = self.get_mut();
++        this.pass.poll_read(this.io, cx, buf)
++    }
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/crates/proxy/src/ninja/pass.rs b/crates/proxy/src/ninja/pass.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..98a3d5c0cde4786789031557b1685587a3b7d983
+--- /dev/null
++++ b/crates/proxy/src/ninja/pass.rs
+@@ -0,0 +1,160 @@
++use std::io;
++use std::sync::Arc;
++
++use concord_config::proxy::{NinjaPaddingMode, NinjaPassOpts};
++use sha3::Shake128Reader;
++
++use super::crypto::{Cipher, PASS_SALT_LEN, PassKeys, fill_padding, mask_header, random};
++use super::record::{CHUNK_LEN, Decode, Lengths, MAX_BODY, Reader, header, invalid, word};
++
++#[derive(Clone, Copy)]
++pub(super) struct Padding {
++    pub(super) mode: NinjaPaddingMode,
++    pub(super) min: u64,
++    pub(super) max: u64,
++}
++
++impl Padding {
++    pub(super) fn amount(self, room: usize) -> usize {
++        let padding = match self.mode {
++            NinjaPaddingMode::Min => self.min,
++            NinjaPaddingMode::Random => rand::random_range(0..=self.max),
++            NinjaPaddingMode::MinRandom => {
++                self.min.saturating_add(rand::random_range(0..=self.max))
++            }
++        };
++        padding.min(room as u64) as usize
++    }
++}
++
++impl From<&NinjaPassOpts> for Padding {
++    fn from(opts: &NinjaPassOpts) -> Self {
++        Self {
++            mode: opts.padding_mode,
++            min: opts.padding_min,
++            max: opts.padding_random_max,
++        }
++    }
++}
++
++struct State {
++    cipher: Cipher,
++    mask: Shake128Reader,
++}
++
++impl State {
++    fn new(keys: &PassKeys, salt: [u8; PASS_SALT_LEN]) -> io::Result<Self> {
++        let (cipher, mask) = keys.session(salt)?;
++        Ok(Self { cipher, mask })
++    }
++}
++
++pub(super) struct PassWrite {
++    keys: Arc<PassKeys>,
++    padding: Padding,
++    state: Option<State>,
++}
++
++pub(super) struct PassTail {
++    start: usize,
++    pad: usize,
++}
++
++impl PassWrite {
++    pub(super) fn new(keys: Arc<PassKeys>, padding: Padding) -> Self {
++        Self {
++            keys,
++            padding,
++            state: None,
++        }
++    }
++
++    fn prefix_len(&self) -> usize {
++        if self.state.is_none() {
++            self.keys.token.len() + 1
++        } else {
++            0
++        }
++    }
++
++    pub(super) fn capacity(&self) -> usize {
++        MAX_BODY - self.prefix_len()
++    }
++
++    pub(super) fn open_record(&mut self, out: &mut Vec<u8>, n: usize) -> io::Result<PassTail> {
++        let data_len = n + self.prefix_len();
++        let room = MAX_BODY
++            .checked_sub(data_len)
++            .ok_or_else(|| invalid("Pass record too large"))?;
++        let pad = self.padding.amount(room);
++        let first = self.state.is_none();
++        if first {
++            let mut salt = [0; PASS_SALT_LEN];
++            random(&mut salt)?;
++            self.state = Some(State::new(&self.keys, salt)?);
++            out.extend_from_slice(&salt);
++        }
++        let state = self.state.as_mut().ok_or_else(|| invalid("Pass state"))?;
++        let mut hdr = header(data_len, pad)?;
++        mask_header(&mut state.mask, &mut hdr);
++        let head = out.len();
++        out.extend_from_slice(&hdr);
++        state.cipher.seal(out, head)?;
++        let start = out.len();
++        if first {
++            out.extend_from_slice(&self.keys.token);
++            out.push(0x01);
++        }
++        Ok(PassTail { start, pad })
++    }
++
++    pub(super) fn finish_record(&mut self, out: &mut Vec<u8>, tail: PassTail) -> io::Result<()> {
++        fill_padding(out, tail.pad)?;
++        let state = self.state.as_mut().ok_or_else(|| invalid("Pass state"))?;
++        state.cipher.seal(out, tail.start)
++    }
++}
++
++pub(super) struct PassRead {
++    keys: Arc<PassKeys>,
++    state: Option<State>,
++}
++
++impl PassRead {
++    pub(super) fn reader(keys: Arc<PassKeys>) -> Reader<Self> {
++        Reader::new(Self { keys, state: None }, PASS_SALT_LEN)
++    }
++
++    fn state(&mut self) -> io::Result<&mut State> {
++        self.state.as_mut().ok_or_else(|| invalid("Pass state"))
++    }
++}
++
++impl Decode for PassRead {
++    fn salt(&mut self, data: &[u8]) -> io::Result<()> {
++        let salt = data.try_into().map_err(|_| invalid("Pass salt length"))?;
++        self.state = Some(State::new(&self.keys, salt)?);
++        Ok(())
++    }
++
++    fn header_len(&self, _first: bool) -> usize {
++        CHUNK_LEN
++    }
++
++    fn open_header(&mut self, data: &mut [u8], _first: bool) -> io::Result<Lengths> {
++        let state = self.state()?;
++        let mut plain = state
++            .cipher
++            .open(data)?
++            .try_into()
++            .map_err(|_| invalid("Pass header length"))?;
++        mask_header(&mut state.mask, &mut plain);
++        let content = word(&plain, 0)?;
++        let pad = word(&plain, 2)?;
++        Lengths::new(content + pad, pad)
++    }
++
++    fn open_body(&mut self, data: &mut [u8]) -> io::Result<()> {
++        self.state()?.cipher.open(data).map(|_| ())
++    }
++}
+diff --git a/crates/proxy/src/ninja/record.rs b/crates/proxy/src/ninja/record.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5bcbb3dc765aa48917bc2cc31fba63ca1683da6e
+--- /dev/null
++++ b/crates/proxy/src/ninja/record.rs
+@@ -0,0 +1,284 @@
++use std::io;
++use std::pin::Pin;
++use std::task::{Context, Poll, ready};
++
++use concord_common::layered::{ReadLayer, WriteLayer, poll_drain};
++use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
++use tokio::task::coop::poll_proceed;
++
++pub(super) const TAG_LEN: usize = 16;
++pub(super) const MAX_BODY: usize = u16::MAX as usize;
++pub(super) const CHUNK_LEN: usize = 4;
++
++pub(super) fn invalid(reason: &'static str) -> io::Error {
++    io::Error::new(io::ErrorKind::InvalidData, format!("ninja: {reason}"))
++}
++
++pub(super) fn word(data: &[u8], offset: usize) -> io::Result<usize> {
++    let bytes = data
++        .get(offset..offset + 2)
++        .ok_or_else(|| invalid("short header"))?;
++    Ok(usize::from(u16::from_be_bytes(
++        bytes.try_into().map_err(|_| invalid("header length"))?,
++    )))
++}
++
++pub(super) fn header(a: usize, b: usize) -> io::Result<[u8; CHUNK_LEN]> {
++    let a = u16::try_from(a)
++        .map_err(|_| invalid("record length"))?
++        .to_be_bytes();
++    let b = u16::try_from(b)
++        .map_err(|_| invalid("padding length"))?
++        .to_be_bytes();
++    Ok([a[0], a[1], b[0], b[1]])
++}
++
++#[derive(Clone, Copy)]
++pub(super) struct Lengths {
++    total: usize,
++    content: usize,
++}
++
++impl Lengths {
++    pub(super) fn new(total: usize, pad: usize) -> io::Result<Self> {
++        let content = total
++            .checked_sub(pad)
++            .filter(|_| total <= MAX_BODY)
++            .ok_or_else(|| invalid("invalid record lengths"))?;
++        Ok(Self { total, content })
++    }
++}
++
++pub(super) trait Decode: Send + Unpin + 'static {
++    fn salt(&mut self, data: &[u8]) -> io::Result<()>;
++    fn header_len(&self, first: bool) -> usize;
++    fn open_header(&mut self, data: &mut [u8], first: bool) -> io::Result<Lengths>;
++    fn open_body(&mut self, data: &mut [u8]) -> io::Result<()>;
++}
++
++#[derive(Clone, Copy)]
++enum ReadPhase {
++    Salt,
++    Header { first: bool },
++    Body(Lengths),
++    Payload { offset: usize, end: usize },
++    Eof,
++    Failed,
++}
++
++pub(super) struct Reader<D> {
++    decoder: D,
++    phase: ReadPhase,
++    buf: Vec<u8>,
++    filled: usize,
++}
++
++impl<D: Decode> Reader<D> {
++    pub(super) fn new(decoder: D, salt_len: usize) -> Self {
++        Self {
++            decoder,
++            phase: ReadPhase::Salt,
++            buf: vec![0; salt_len],
++            filled: 0,
++        }
++    }
++
++    fn arm(&mut self, phase: ReadPhase, len: usize) {
++        self.phase = phase;
++        self.buf.resize(len, 0);
++        self.filled = 0;
++    }
++
++    fn advance(&mut self) -> io::Result<()> {
++        match self.phase {
++            ReadPhase::Salt => {
++                self.decoder.salt(&self.buf)?;
++                self.arm(
++                    ReadPhase::Header { first: true },
++                    self.decoder.header_len(true) + TAG_LEN,
++                );
++            }
++            ReadPhase::Header { first } => {
++                let len = self.decoder.open_header(&mut self.buf, first)?;
++                self.arm(ReadPhase::Body(len), len.total + TAG_LEN);
++            }
++            ReadPhase::Body(len) => {
++                self.decoder.open_body(&mut self.buf)?;
++                self.phase = ReadPhase::Payload {
++                    offset: 0,
++                    end: len.content,
++                };
++            }
++            _ => return Err(invalid("invalid read state")),
++        }
++        Ok(())
++    }
++
++    fn poll_frame<R: AsyncRead + Unpin + ?Sized>(
++        &mut self,
++        io: &mut R,
++        cx: &mut Context<'_>,
++        out: &mut ReadBuf<'_>,
++    ) -> Poll<io::Result<()>> {
++        loop {
++            match self.phase {
++                ReadPhase::Payload { offset, end } if offset < end => {
++                    let take = out.remaining().min(end - offset);
++                    let next = offset + take;
++                    out.put_slice(
++                        self.buf
++                            .get(offset..next)
++                            .ok_or_else(|| invalid("record bounds"))?,
++                    );
++                    self.phase = ReadPhase::Payload { offset: next, end };
++                    return Poll::Ready(Ok(()));
++                }
++                ReadPhase::Payload { .. } => {
++                    self.arm(
++                        ReadPhase::Header { first: false },
++                        self.decoder.header_len(false) + TAG_LEN,
++                    );
++                }
++                ReadPhase::Eof => return Poll::Ready(Ok(())),
++                ReadPhase::Failed => return Poll::Ready(Err(invalid("read after failed record"))),
++                _ if self.filled == self.buf.len() => self.advance()?,
++                _ => {
++                    let budget = ready!(poll_proceed(cx));
++                    let mut buf = ReadBuf::new(
++                        self.buf
++                            .get_mut(self.filled..)
++                            .ok_or_else(|| invalid("record bounds"))?,
++                    );
++                    ready!(Pin::new(&mut *io).poll_read(cx, &mut buf))?;
++                    let n = buf.filled().len();
++                    budget.made_progress();
++                    if n == 0 {
++                        if self.filled == 0
++                            && matches!(
++                                self.phase,
++                                ReadPhase::Salt | ReadPhase::Header { first: false }
++                            )
++                        {
++                            self.phase = ReadPhase::Eof;
++                            return Poll::Ready(Ok(()));
++                        }
++                        return Poll::Ready(Err(io::Error::new(
++                            io::ErrorKind::UnexpectedEof,
++                            "ninja: truncated record",
++                        )));
++                    }
++                    self.filled += n;
++                }
++            }
++        }
++    }
++}
++
++impl<D: Decode> ReadLayer for Reader<D> {
++    fn poll_read<R: AsyncRead + Unpin + ?Sized>(
++        &mut self,
++        io: &mut R,
++        cx: &mut Context<'_>,
++        buf: &mut ReadBuf<'_>,
++    ) -> Poll<io::Result<()>> {
++        if buf.remaining() == 0 {
++            return Poll::Ready(Ok(()));
++        }
++        let result = self.poll_frame(io, cx, buf);
++        if matches!(result, Poll::Ready(Err(_))) {
++            self.phase = ReadPhase::Failed;
++        }
++        result
++    }
++}
++
++pub(super) trait Encode: Send + Unpin + 'static {
++    fn is_fresh(&self) -> bool;
++    fn encode(&mut self, frame: &mut Vec<u8>, data: &[u8]) -> io::Result<usize>;
++}
++
++pub(super) struct Writer<E> {
++    encoder: E,
++    frame: Vec<u8>,
++    offset: usize,
++    failed: bool,
++    closing: bool,
++}
++
++impl<E: Encode> Writer<E> {
++    pub(super) fn new(encoder: E) -> Self {
++        Self {
++            encoder,
++            frame: Vec::new(),
++            offset: 0,
++            failed: false,
++            closing: false,
++        }
++    }
++
++    fn drain<W: AsyncWrite + Unpin + ?Sized>(
++        &mut self,
++        io: &mut W,
++        cx: &mut Context<'_>,
++    ) -> Poll<io::Result<()>> {
++        if self.failed {
++            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
++        }
++        let result = poll_drain(io, cx, &mut self.frame, &mut self.offset);
++        self.failed = matches!(result, Poll::Ready(Err(_)));
++        result
++    }
++}
++
++impl<E: Encode> WriteLayer for Writer<E> {
++    fn poll_write<W: AsyncWrite + Unpin + ?Sized>(
++        &mut self,
++        io: &mut W,
++        cx: &mut Context<'_>,
++        data: &[u8],
++    ) -> Poll<io::Result<usize>> {
++        if self.closing {
++            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
++        }
++        ready!(self.drain(io, cx))?;
++        let accepted = if self.encoder.is_fresh() || !data.is_empty() {
++            self.encoder
++                .encode(&mut self.frame, data)
++                .inspect_err(|_| self.failed = true)?
++        } else {
++            0
++        };
++        let drained = self.drain(io, cx);
++        if accepted == 0 {
++            ready!(drained)?;
++            ready!(Pin::new(io).poll_flush(cx))?;
++        } else if let Poll::Ready(Err(err)) = drained {
++            return Poll::Ready(Err(err));
++        }
++        // A pending ciphertext tail already owns the input; a cancelled later write
++        // cannot claim it again or advance its nonce twice.
++        Poll::Ready(Ok(accepted))
++    }
++
++    fn poll_flush<W: AsyncWrite + Unpin + ?Sized>(
++        &mut self,
++        io: &mut W,
++        cx: &mut Context<'_>,
++    ) -> Poll<io::Result<()>> {
++        if self.encoder.is_fresh() && !self.closing {
++            return self.poll_write(io, cx, &[]).map_ok(|_| ());
++        }
++        ready!(self.drain(io, cx))?;
++        Pin::new(io).poll_flush(cx)
++    }
++
++    fn poll_shutdown<W: AsyncWrite + Unpin + ?Sized>(
++        &mut self,
++        io: &mut W,
++        cx: &mut Context<'_>,
++    ) -> Poll<io::Result<()>> {
++        self.closing = true;
++        ready!(self.drain(io, cx))?;
++        Pin::new(io).poll_shutdown(cx)
++    }
++}
+diff --git a/crates/proxy/src/ninja/tests.rs b/crates/proxy/src/ninja/tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b2a95c09e2806deb8bbea87923bedcf62a902925
+--- /dev/null
++++ b/crates/proxy/src/ninja/tests.rs
+@@ -0,0 +1,411 @@
++#![allow(clippy::unwrap_used, reason = "protocol fixture assertions")]
++
++use concord_config::proxy::{NinjaMethod, NinjaPaddingMode, NinjaPassOpts};
++use std::future::Future;
++use std::pin::Pin;
++use std::task::Waker;
++use std::time::{Duration, UNIX_EPOCH};
++use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
++use tokio::time::timeout;
++
++use super::crypto::{PASS_SALT_LEN, TOKEN_LEN, mask_header, part};
++use super::record::{CHUNK_LEN, MAX_BODY, TAG_LEN, header, word};
++use super::*;
++
++const TARGET: &str = "dst.example.test";
++
++fn keys(method: NinjaMethod) -> Arc<CoreKeys> {
++    Arc::new(CoreKeys::new(method, "test-main", "test-node"))
++}
++
++fn pass(method: NinjaMethod, password: &str) -> (Arc<PassKeys>, Padding) {
++    let opts = NinjaPassOpts {
++        method,
++        password: password.into(),
++        padding_mode: NinjaPaddingMode::Min,
++        padding_min: 5,
++        padding_random_max: 128,
++    };
++    (
++        Arc::new(PassKeys::new(&opts).unwrap()),
++        Padding::from(&opts),
++    )
++}
++
++fn clock() -> Clock {
++    Arc::new(|| UNIX_EPOCH + Duration::from_millis(123456789))
++}
++
++fn dest(host: &str) -> Vec<u8> {
++    let mut out = Vec::new();
++    SOCKS.write(&Address::new(host, 443), &mut out).unwrap();
++    out
++}
++
++fn vector() -> (Vec<u8>, Vec<u8>) {
++    let mut lines = include_str!("../../testdata/ninja-go-aes128-pass.hex")
++        .lines()
++        .filter(|line| !line.starts_with('#'));
++    let mut read = || hex::decode(lines.next().unwrap()).unwrap();
++    (read(), read())
++}
++
++async fn bounded<T>(future: impl Future<Output = T>) -> T {
++    timeout(Duration::from_secs(10), future).await.unwrap()
++}
++
++async fn exact(io: &mut (impl AsyncRead + Unpin), n: usize) -> Vec<u8> {
++    let mut data = vec![0; n];
++    io.read_exact(&mut data).await.unwrap();
++    data
++}
++
++async fn request(
++    mut io: impl AsyncRead + Unpin,
++    keys: Arc<CoreKeys>,
++    with_pass: Option<Arc<PassKeys>>,
++) -> (Vec<u8>, Vec<usize>) {
++    // Test-only decoder; no destination is opened or forwarded.
++    let mut plaintext = Vec::new();
++    let mut record_sizes = Vec::new();
++    if let Some(pass) = with_pass {
++        let salt = exact(&mut io, PASS_SALT_LEN).await.try_into().unwrap();
++        let (mut cipher, mut mask) = pass.session(salt).unwrap();
++        let mut hdr = [0; CHUNK_LEN + TAG_LEN];
++        while io.read(&mut hdr[..1]).await.unwrap() != 0 {
++            io.read_exact(&mut hdr[1..]).await.unwrap();
++            let mut plain: [u8; CHUNK_LEN] = cipher.open(&mut hdr).unwrap().try_into().unwrap();
++            mask_header(&mut mask, &mut plain);
++            let len = word(&plain, 0).unwrap();
++            let pad = word(&plain, 2).unwrap();
++            assert!(len + pad <= MAX_BODY);
++            let mut bytes = exact(&mut io, len + pad + TAG_LEN).await;
++            let payload = part(cipher.open(&mut bytes).unwrap(), len).unwrap();
++            if record_sizes.is_empty() {
++                assert_eq!(&payload[..TOKEN_LEN], pass.token);
++                assert_eq!(payload[TOKEN_LEN], 1);
++                plaintext.extend_from_slice(&payload[TOKEN_LEN + 1..]);
++            } else {
++                plaintext.extend_from_slice(payload);
++            }
++            record_sizes.push(len);
++        }
++    } else {
++        io.read_to_end(&mut plaintext).await.unwrap();
++    }
++    let mut input = plaintext.as_slice();
++    let salt = exact(&mut input, keys.salt_len()).await;
++    let token = exact(&mut input, TOKEN_LEN).await;
++    keys.authenticate(&salt, &token).unwrap();
++    let mut c = keys.cipher(&salt).unwrap();
++    let mut meta = exact(&mut input, 12 + TAG_LEN).await;
++    let plain = c.open(&mut meta).unwrap();
++    assert_eq!(&plain[..2], [0, 1]);
++    let mut body = exact(&mut input, word(plain, 10).unwrap() + TAG_LEN).await;
++    let plain = c.open(&mut body).unwrap();
++    let (addr, used) = SOCKS.parse(plain).unwrap().unwrap();
++    assert_eq!(addr.port(), 443);
++    let pad = word(plain, used).unwrap();
++    assert!((64..=320).contains(&pad));
++    let mut payload = plain[used + 2 + pad..].to_vec();
++    while !input.is_empty() {
++        let mut hdr = exact(&mut input, CHUNK_LEN + TAG_LEN).await;
++        let plain = c.open(&mut hdr).unwrap();
++        let total = word(plain, 0).unwrap();
++        let pad = word(plain, 2).unwrap();
++        let mut body = exact(&mut input, total + TAG_LEN).await;
++        assert!(total - pad <= 0x3fff);
++        payload.extend_from_slice(part(c.open(&mut body).unwrap(), total - pad).unwrap());
++    }
++    (payload, record_sizes)
++}
++
++#[tokio::test]
++async fn ninja_go_bidirectional_split_tcp_pass() {
++    bounded(async {
++        let (go_request, go_response) = vector();
++        let keys = keys(NinjaMethod::Aes128Gcm);
++        let pass = pass(NinjaMethod::Aes128Gcm, "test-pass");
++        let (payload, frames) =
++            request(go_request.as_slice(), keys.clone(), Some(pass.0.clone())).await;
++        assert_eq!(payload, b"go up then up");
++        assert_eq!(frames.len(), 2);
++        let (raw, peer) = duplex(31);
++        let client = wrap(
++            Box::new(raw),
++            keys.clone(),
++            Some(pass.clone()),
++            clock(),
++            dest(TARGET),
++        );
++        assert!(client.needs_handshake());
++        let (mut reader, mut writer) = client.into_split();
++        let (peer_reader, mut peer_writer) = tokio::io::split(peer);
++        let outbound = (0..140_000).map(|n| (n % 251) as u8).collect::<Vec<_>>();
++        let write = async {
++            writer.write_all(&outbound).await.unwrap();
++            writer.shutdown().await.unwrap();
++        };
++        let read = async {
++            let mut received = Vec::new();
++            reader.read_to_end(&mut received).await.unwrap();
++            assert_eq!(received, b"go down then down");
++        };
++        let send = async {
++            let (payload, frames) = request(peer_reader, keys, Some(pass.0)).await;
++            assert_eq!(payload, outbound);
++            assert!(frames.len() >= 5 && frames.iter().all(|&n| n <= MAX_BODY));
++            // Keep reading after the client half-closes its write side.
++            peer_writer.write_all(&go_response).await.unwrap();
++            peer_writer.shutdown().await.unwrap();
++        };
++        tokio::join!(write, read, send);
++    })
++    .await;
++}
++
++#[tokio::test]
++async fn ninja_read_first_and_cancelled_write_resume_without_replay() {
++    bounded(async {
++        let (_, response) = vector();
++        let keys = keys(NinjaMethod::Aes128Gcm);
++        let pass = pass(NinjaMethod::Aes128Gcm, "test-pass");
++        let (raw, peer) = duplex(3);
++        let mut client = wrap(
++            Box::new(raw),
++            keys.clone(),
++            Some(pass.clone()),
++            clock(),
++            dest(TARGET),
++        );
++        let mut cx = Context::from_waker(Waker::noop());
++        let mut read_buf = [0];
++        assert!(
++            Pin::new(&mut client)
++                .poll_read(&mut cx, &mut ReadBuf::new(&mut read_buf))
++                .is_pending()
++        );
++        let mut cancelled = Box::pin(client.write(b"not sent"));
++        assert!(cancelled.as_mut().poll(&mut cx).is_pending());
++        drop(cancelled);
++        let (mut raw_read, mut raw_write) = tokio::io::split(peer);
++        let (mut r, mut w) = client.into_split();
++        let peer = async {
++            let mut first = [0];
++            assert_eq!(raw_read.read(&mut first).await.unwrap(), 1);
++            let capture = first.as_slice().chain(raw_read);
++            let send = async {
++                raw_write.write_all(&response).await.unwrap();
++                raw_write.shutdown().await.unwrap();
++            };
++            let ((payload, frames), ()) = tokio::join!(request(capture, keys, Some(pass.0)), send);
++            assert_eq!(payload, b"kept");
++            assert_eq!(frames.len(), 2);
++        };
++        let receive = async {
++            let mut result = Vec::new();
++            r.read_to_end(&mut result).await.unwrap();
++            assert_eq!(result, b"go down then down");
++        };
++        let send = async {
++            w.write_all(b"kept").await.unwrap();
++            w.shutdown().await.unwrap();
++        };
++        tokio::join!(peer, receive, send);
++    })
++    .await;
++}
++
++fn response(
++    keys: &CoreKeys,
++    token_keys: &CoreKeys,
++    role: u8,
++    total: usize,
++    padding: usize,
++    payload: &[u8],
++) -> Vec<u8> {
++    let salt = vec![0x24; keys.salt_len()];
++    let mut cipher = keys.cipher(&salt).unwrap();
++    let mut out = salt.clone();
++    let start = out.len();
++    out.push(role);
++    out.extend_from_slice(&token_keys.token(&salt).unwrap());
++    out.extend_from_slice(&123456789u64.to_be_bytes());
++    out.extend_from_slice(&header(total, padding).unwrap());
++    cipher.seal(&mut out, start).unwrap();
++    let start = out.len();
++    out.extend_from_slice(payload);
++    cipher.seal(&mut out, start).unwrap();
++    out
++}
++
++async fn check_rejected(
++    wire: &[u8],
++    keys: Arc<CoreKeys>,
++    pass: Option<(Arc<PassKeys>, Padding)>,
++    kind: io::ErrorKind,
++) {
++    bounded(async {
++        let (raw, mut peer) = duplex(8192);
++        let mut client = wrap(Box::new(raw), keys, pass, clock(), dest(TARGET));
++        peer.write_all(wire).await.unwrap();
++        peer.shutdown().await.unwrap();
++        let mut result = Vec::new();
++        assert_eq!(
++            client.read_to_end(&mut result).await.unwrap_err().kind(),
++            kind
++        );
++        assert!(result.is_empty(), "unauthenticated plaintext escaped");
++        assert_eq!(
++            client.read(&mut [0]).await.unwrap_err().kind(),
++            io::ErrorKind::InvalidData
++        );
++    })
++    .await;
++}
++
++#[tokio::test]
++async fn ninja_rejects_bad_tags_wrong_keys_wrong_role_and_invalid_lengths() {
++    let (_, go_response) = vector();
++    let method = NinjaMethod::Aes128Gcm;
++    let keys = keys(method);
++    let wrong_node = CoreKeys::new(method, "test-main", "wrong-node");
++    let wrong_core = Arc::new(CoreKeys::new(method, "wrong-main", "test-node"));
++    let right_pass = pass(method, "test-pass");
++    let wrong_pass = pass(method, "wrong-pass");
++    let invalid = io::ErrorKind::InvalidData;
++    check_rejected(&go_response, keys.clone(), Some(wrong_pass), invalid).await;
++    check_rejected(&go_response, wrong_core, Some(right_pass.clone()), invalid).await;
++    let mut bad_pass_body = go_response.clone();
++    bad_pass_body[PASS_SALT_LEN + CHUNK_LEN + TAG_LEN + 1] ^= 1;
++    check_rejected(
++        &bad_pass_body,
++        keys.clone(),
++        Some(right_pass.clone()),
++        invalid,
++    )
++    .await;
++    let mut bad_core_body = response(&keys, &keys, 2, 1, 0, b"x");
++    *bad_core_body.last_mut().unwrap() ^= 1;
++    let cases = [
++        response(&keys, &wrong_node, 2, 1, 0, b"x"),
++        response(&keys, &keys, 1, 1, 0, b"x"),
++        response(&keys, &keys, 2, 1, 2, b"x"),
++        bad_core_body,
++    ];
++    for bad in &cases {
++        check_rejected(bad, keys.clone(), None, invalid).await;
++    }
++    let salt = [0x53; PASS_SALT_LEN];
++    let (mut cipher, mut mask) = right_pass.0.session(salt).unwrap();
++    let mut invalid_header = header(MAX_BODY, 1).unwrap();
++    mask_header(&mut mask, &mut invalid_header);
++    let mut wire = salt.to_vec();
++    wire.extend_from_slice(&invalid_header);
++    cipher.seal(&mut wire, PASS_SALT_LEN).unwrap();
++    check_rejected(&wire, keys.clone(), Some(right_pass.clone()), invalid).await;
++    check_rejected(
++        &go_response[..PASS_SALT_LEN + 8],
++        keys,
++        Some(right_pass),
++        io::ErrorKind::UnexpectedEof,
++    )
++    .await;
++}
++
++#[tokio::test]
++async fn ninja_plain_tcp_all_methods_and_no_forwarded_raw_socket() {
++    for method in [
++        NinjaMethod::Aes128Gcm,
++        NinjaMethod::Aes192Gcm,
++        NinjaMethod::Aes256Gcm,
++        NinjaMethod::ChaCha20Poly1305,
++    ] {
++        bounded(async {
++            let keys = keys(method);
++            let wire = response(&keys, &keys, 2, 6, 2, b"downxx");
++            let (raw, mut peer) = duplex(4096);
++            let mut client = wrap(
++                Box::new(raw),
++                keys.clone(),
++                None,
++                clock(),
++                dest("2001:db8::1"),
++            );
++            assert!(client.tcp().is_none() && client.raw_socket().is_none());
++            client.write_all(b"a").await.unwrap();
++            client.write_all(b"b").await.unwrap();
++            client.shutdown().await.unwrap();
++            let (got, _) = request(&mut peer, keys, None).await;
++            assert_eq!(got, b"ab");
++            peer.write_all(&wire).await.unwrap();
++            peer.shutdown().await.unwrap();
++            let mut got = Vec::new();
++            client.read_to_end(&mut got).await.unwrap();
++            assert_eq!(got, b"down");
++        })
++        .await;
++    }
++}
++
++#[tokio::test]
++async fn ninja_outbound_tcp_tls_pass_uses_the_local_native_link() {
++    use concord_common::Initiator;
++    use concord_config::{ProxyParse, parse_proxy};
++    use concord_tls::TrustStore;
++    use serde_json::json;
++    use tokio::net::TcpListener;
++
++    bounded(async {
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let port = listener.local_addr().unwrap().port();
++        let cert = rcgen::generate_simple_self_signed(vec!["relay.example.test".into()]).unwrap();
++        let cert_der = cert.cert.der().clone();
++        let private_key = rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
++        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
++            .with_safe_default_protocol_versions().unwrap().with_no_client_auth()
++            .with_single_cert(vec![cert_der.clone()], private_key.into()).unwrap();
++        config.alpn_protocols = vec![b"http/1.1".to_vec()];
++        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
++        let node = json!({"name":"fixture", "type":"ninja", "server":"127.0.0.1", "port":port,
++            "method":"aes-128-gcm", "password":"test-main", "node_password":"test-node", "tls":true,
++            "network":"tcp", "servername":"relay.example.test", "udp":true, "pass":true,
++            "pass-opts":{"password":"test-pass", "padding_mode":"min", "padding_min":5},
++            "ws-opts":{"path":"/should-not-be-used"}});
++        let ProxyParse::Ok(def) = parse_proxy(node.as_object().unwrap(), &Default::default()).unwrap() else {
++            panic!("Ninja fixture was quarantined");
++        };
++        let ctx = BuildCtx::new(TrustStore::new(b"", vec![cert_der]));
++        let outbound = crate::build_outbound(&def, &ctx).unwrap();
++        assert!(!outbound.info().udp);
++        assert_eq!(outbound.info().kind.wire_name(), "Ninja");
++        let env = crate::testing::test_env();
++        let cx = DialCx::new(&env, Initiator::Proxy, None);
++        let dst = Address::new(TARGET, 443);
++        assert!(matches!(outbound.associate(&cx, &dst).await, Err(err) if err.kind() == io::ErrorKind::Unsupported));
++        let server = async {
++            let (raw, _) = listener.accept().await.unwrap();
++            let mut tls = acceptor.accept(raw).await.unwrap();
++            assert_eq!(tls.get_ref().1.server_name(), Some("relay.example.test"));
++            assert_eq!(tls.get_ref().1.alpn_protocol(), Some(&b"http/1.1"[..]));
++            let (_, reply) = vector();
++            tls.write_all(&reply).await.unwrap();
++            tls.flush().await.unwrap();
++            let method = NinjaMethod::Aes128Gcm;
++            let (payload, frames) = request(&mut tls, keys(method), Some(pass(method, "test-pass").0)).await;
++            assert_eq!(payload, b"loopback only");
++            assert_eq!(frames.len(), 1);
++            tls.shutdown().await.unwrap();
++        };
++        let client = async {
++            let mut stream = outbound.connect(&cx, &dst).await.unwrap();
++            stream.write_all(b"loopback only").await.unwrap();
++            stream.flush().await.unwrap();
++            let mut reply = [0; 17];
++            stream.read_exact(&mut reply).await.unwrap();
++            assert_eq!(&reply, b"go down then down");
++            stream.shutdown().await.unwrap();
++        };
++        tokio::join!(server, client);
++    }).await;
++}
+diff --git a/crates/proxy/src/ss/mod.rs b/crates/proxy/src/ss/mod.rs
+index 2dbd7dc61f1e590cfaf7f04237482e77140a34e7..de1fd10b3fc8b624523705c570303044d74de54d 100644
+--- a/crates/proxy/src/ss/mod.rs
++++ b/crates/proxy/src/ss/mod.rs
+@@ -2,6 +2,7 @@ mod chunk;
+ pub(crate) mod crypto;
+ mod legacy;
+ mod udp;
++mod viewturbo;
+ mod window;
+ 
+ use std::io;
+@@ -18,9 +19,11 @@ use concord_transport::{
+ };
+ use shadowsocks::context::SharedContext;
+ use shadowsocks::crypto::CipherKind;
++use tokio::io::AsyncWriteExt;
+ 
+ use self::crypto::{ClientStream, SsKey, new_context, parse_method};
+ use self::udp::SsUdp;
++use self::viewturbo::{INNER_PASSWORD, ViewTurbo};
+ use crate::ctx::{BuildCtx, BuildError, Clock};
+ use crate::dgram::UdpRelay;
+ use crate::lazy::Kick;
+@@ -36,17 +39,29 @@ struct Shadowsocks {
+     context: SharedContext,
+     uot: Option<u8>,
+     clock: Clock,
++    view_turbo: Option<ViewTurbo>,
+ }
+ 
+ impl Shadowsocks {
+-    async fn open(&self, cx: &DialCx<'_>, target: &Address) -> io::Result<ClientStream<BoxStream>> {
+-        let stream = self.link.open(cx).await?;
+-        Ok(ClientStream::new(
+-            stream,
+-            self.context.clone(),
+-            &self.key,
+-            target,
+-        ))
++    async fn open(
++        &self,
++        cx: &DialCx<'_>,
++        target: &Address,
++    ) -> io::Result<(ClientStream<BoxStream>, bool)> {
++        let mut base = self.link.open(cx).await?;
++        let mut eager = false;
++        if let Some(vt) = &self.view_turbo {
++            eager = !vt.early && !base.needs_handshake();
++            base = vt.wrap(base).await?;
++        }
++        let mut stream = ClientStream::new(base, self.context.clone(), &self.key, target);
++        if eager {
++            // DialConn sends the destination before handing out the stream.
++            // An empty write (not write_all) drives the native SS handshake.
++            let _ = stream.write(&[]).await?;
++            stream.flush().await?;
++        }
++        Ok((stream, eager))
+     }
+ }
+ 
+@@ -57,7 +72,12 @@ impl Outbound for Shadowsocks {
+     }
+ 
+     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
+-        Ok(Box::new(Kick::new(self.open(cx, dst).await?)))
++        let (stream, eager) = self.open(cx, dst).await?;
++        if eager {
++            Ok(Box::new(stream))
++        } else {
++            Ok(Box::new(Kick::new(stream)))
++        }
+     }
+ 
+     async fn associate(
+@@ -66,7 +86,7 @@ impl Outbound for Shadowsocks {
+         hint: &Address,
+     ) -> io::Result<Arc<dyn PacketSession>> {
+         if let Some(version) = self.uot {
+-            let stream = self.open(cx, &uot::destination(version)).await?;
++            let (stream, _) = self.open(cx, &uot::destination(version)).await?;
+             return uot::session(Box::new(stream), version, hint, self.link.tasks());
+         }
+         let server = self.link.server_socket(cx).await?;
+@@ -190,7 +210,18 @@ pub(crate) fn build(
+         return legacy::build(def, opts, ctx);
+     }
+     let kind = parse_method(&opts.cipher)?;
+-    let key = SsKey::new(kind, &opts.password)?;
++    let early = matches!(
++        &opts.plugin,
++        Some(SsPlugin::ShadowTls(_) | SsPlugin::Jls(_))
++    );
++    let view_turbo = ViewTurbo::from_password(kind, &opts.password, early)?;
++    let password = if view_turbo.is_some() {
++        // Go also uses the inner key for native UDP, without any VT wire wrapper.
++        INNER_PASSWORD
++    } else {
++        &opts.password
++    };
++    let key = SsKey::new(kind, password)?;
+     if !key.identity_keys().is_empty()
+         && matches!(
+             kind,
+@@ -222,6 +253,7 @@ pub(crate) fn build(
+         context: new_context(),
+         uot,
+         clock: ctx.clock.clone(),
++        view_turbo,
+     }))
+ }
+ 
+diff --git a/crates/proxy/src/ss/viewturbo.rs b/crates/proxy/src/ss/viewturbo.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3ffac037eb89dd68dcefc7676ad08a56fe3dcfd0
+--- /dev/null
++++ b/crates/proxy/src/ss/viewturbo.rs
+@@ -0,0 +1,196 @@
++use std::io::{self, IoSlice};
++use std::pin::Pin;
++use std::task::{Context, Poll, ready};
++
++use concord_common::BoxStream;
++use concord_common::layered::{Layered, ReadLayer, WriteLayer};
++use rand::Rng;
++use shadowsocks::crypto::CipherKind;
++use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
++
++use crate::ctx::BuildError;
++
++pub(super) const INNER_PASSWORD: &str = "password";
++const HEADER_END: &[u8] = b"\r\n\r\n";
++
++pub(super) struct ViewTurbo {
++    token: String,
++    pub(super) early: bool,
++}
++
++impl ViewTurbo {
++    pub(super) fn from_password(
++        kind: CipherKind,
++        password: &str,
++        early: bool,
++    ) -> Result<Option<Self>, BuildError> {
++        // Only legacy shadowaead methods supported by both implementations.
++        if !matches!(
++            kind,
++            CipherKind::AES_128_GCM
++                | CipherKind::AES_256_GCM
++                | CipherKind::AES_128_CCM
++                | CipherKind::AES_256_CCM
++                | CipherKind::AES_128_GCM_SIV
++                | CipherKind::AES_256_GCM_SIV
++                | CipherKind::CHACHA20_POLY1305
++                | CipherKind::XCHACHA20_POLY1305
++        ) {
++            return Ok(None);
++        }
++        for marker in ["#viewTurbo", "#vt"] {
++            if let Some((token, suffix)) =
++                password.split_at_checked(password.len().saturating_sub(marker.len()))
++                && suffix.eq_ignore_ascii_case(marker)
++            {
++                if token.is_empty() {
++                    return Err(BuildError::invalid(
++                        "ViewTurbo: missing authentication token",
++                    ));
++                }
++                return Ok(Some(Self {
++                    token: token.to_string(),
++                    early,
++                }));
++            }
++        }
++        Ok(None)
++    }
++
++    // DialConn and DialEarlyConn both send the outer bytes before any SS record.
++    pub(super) async fn wrap(&self, mut stream: BoxStream) -> io::Result<BoxStream> {
++        let (prefix, auth) = outer_request(&self.token);
++        stream.write_all(&prefix).await?;
++        stream.write_all(&auth).await?;
++        stream.flush().await?;
++        Ok(Box::new(Layered::new(
++            stream,
++            ResponseHead::new(),
++            RequestSalt(true),
++        )))
++    }
++}
++
++fn outer_request(token: &str) -> (Vec<u8>, Vec<u8>) {
++    let mut rng = rand::rng();
++    let mut prefix = Vec::with_capacity(64);
++    let prefix_len = rng.random_range(20..=60);
++    let mut auth = Vec::with_capacity(token.len() + 28);
++    let alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
++    let mut letters = || alphabet[rng.random_range(0..alphabet.len())];
++    prefix.extend((0..prefix_len).map(|_| letters()));
++    prefix.extend_from_slice(HEADER_END);
++    auth.extend_from_slice(token.as_bytes());
++    auth.push(b':');
++    auth.extend((0..27).map(|_| letters()));
++    auth[1] = !auth[1];
++    (prefix, auth)
++}
++
++// Native SS derives the subkey with the unmodified salt before writing it.
++// Only the first byte on the wire, not the KDF input, is inverted.
++struct RequestSalt(bool);
++
++impl WriteLayer for RequestSalt {
++    fn poll_write<W: AsyncWrite + Unpin + ?Sized>(
++        &mut self,
++        io: &mut W,
++        cx: &mut Context<'_>,
++        data: &[u8],
++    ) -> Poll<io::Result<usize>> {
++        let mut io = Pin::new(io);
++        if self.0
++            && let Some((&first, rest)) = data.split_first()
++        {
++            let written = ready!(
++                io.as_mut()
++                    .poll_write_vectored(cx, &[IoSlice::new(&[!first]), IoSlice::new(rest)],)
++            )?;
++            self.0 = written == 0;
++            return Poll::Ready(Ok(written));
++        }
++        io.poll_write(cx, data)
++    }
++
++    fn poll_flush<W: AsyncWrite + Unpin + ?Sized>(
++        &mut self,
++        io: &mut W,
++        cx: &mut Context<'_>,
++    ) -> Poll<io::Result<()>> {
++        Pin::new(io).poll_flush(cx)
++    }
++
++    fn poll_shutdown<W: AsyncWrite + Unpin + ?Sized>(
++        &mut self,
++        io: &mut W,
++        cx: &mut Context<'_>,
++    ) -> Poll<io::Result<()>> {
++        Pin::new(io).poll_shutdown(cx)
++    }
++}
++
++struct ResponseHead {
++    left: usize,
++    matched: usize,
++}
++
++impl ResponseHead {
++    fn new() -> Self {
++        Self {
++            left: 8192,
++            matched: 0,
++        }
++    }
++}
++
++impl ReadLayer for ResponseHead {
++    fn poll_read<R: AsyncRead + Unpin + ?Sized>(
++        &mut self,
++        mut io: &mut R,
++        cx: &mut Context<'_>,
++        buf: &mut ReadBuf<'_>,
++    ) -> Poll<io::Result<()>> {
++        if buf.remaining() == 0 {
++            return Poll::Ready(Ok(()));
++        }
++        while self.matched < HEADER_END.len() {
++            if self.left == 0 {
++                return Poll::Ready(Err(io::Error::new(
++                    io::ErrorKind::InvalidData,
++                    "ViewTurbo: HTTP response header exceeds 8192 bytes",
++                )));
++            }
++            // Read into the caller's spare space. A coalesced salt stays in
++            // this buffer; no byte after the terminator is discarded or changed.
++            let window = buf.initialize_unfilled_to(self.left.min(buf.remaining()));
++            let mut read = ReadBuf::new(window);
++            ready!(Pin::new(&mut io).poll_read(cx, &mut read))?;
++            let data = read.filled_mut();
++            if data.is_empty() {
++                return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
++            }
++            self.left -= data.len();
++            for (offset, &byte) in data.iter().enumerate() {
++                self.matched = if byte == HEADER_END[self.matched] {
++                    self.matched + 1
++                } else {
++                    usize::from(byte == b'\r')
++                };
++                if self.matched == HEADER_END.len() {
++                    let after = offset + 1;
++                    let length = data.len() - after;
++                    if length > 0 {
++                        data.copy_within(after.., 0);
++                        buf.advance(length);
++                        return Poll::Ready(Ok(()));
++                    }
++                    break;
++                }
++            }
++        }
++        Pin::new(io).poll_read(cx, buf)
++    }
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/crates/proxy/src/ss/viewturbo/tests.rs b/crates/proxy/src/ss/viewturbo/tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f9ca7b8646260cc1fb6d0b1b2720c81e7ba66038
+--- /dev/null
++++ b/crates/proxy/src/ss/viewturbo/tests.rs
+@@ -0,0 +1,374 @@
++#![allow(
++    clippy::disallowed_methods,
++    clippy::unwrap_used,
++    reason = "local wire fixtures"
++)]
++
++use std::time::Duration;
++
++use concord_common::{Address, DialCx, Initiator, Outbound, PacketBuf, recv_packet, send_packet};
++use concord_config::{Capabilities, ProxyParse, parse_proxy};
++use md5::Digest as _;
++use serde_json::json;
++use shadowsocks::config::ServerType;
++use shadowsocks::context::Context as SsContext;
++use shadowsocks::crypto::v1::Cipher;
++use shadowsocks::relay::tcprelay::ProxyServerStream;
++use tokio::io::{AsyncReadExt, duplex};
++use tokio::net::{TcpListener, UdpSocket};
++use tokio::time::timeout;
++
++use super::*;
++use crate::addr_codec::{SOCKS, UOT};
++use crate::ctx::BuildCtx;
++use crate::testing::{settled, test_env};
++
++const FIXTURE_TOKEN: &str = "viewturbo-fixture";
++const METHOD: CipherKind = CipherKind::AES_128_GCM;
++// EVP_BytesToKey for the legacy Go library's fixed password, not the outer token.
++const MASTER_KEY: [u8; 16] = [
++    0x5f, 0x4d, 0xcc, 0x3b, 0x5a, 0xa7, 0x65, 0xd6, 0x1d, 0x83, 0x27, 0xde, 0xb8, 0x82, 0xcf, 0x99,
++];
++
++fn node(port: u16, password: &str, uot: bool) -> Result<std::sync::Arc<dyn Outbound>, BuildError> {
++    let raw = json!({
++        "name": "vt-fixture", "type": "ss", "server": "127.0.0.1", "port": port,
++        "cipher": "aes-128-gcm", "password": password, "udp": true,
++        "udp-over-tcp": uot, "udp-over-tcp-version": 2,
++    });
++    let ProxyParse::Ok(def) = parse_proxy(raw.as_object().unwrap(), &Capabilities::full()).unwrap()
++    else {
++        panic!("unexpected quarantine");
++    };
++    crate::build_outbound(
++        &def,
++        &BuildCtx::new(concord_tls::TrustStore::new(b"", Vec::new())),
++    )
++}
++
++async fn server_handshake(
++    mut raw: tokio::net::TcpStream,
++) -> ProxyServerStream<concord_common::PeekedStream<tokio::net::TcpStream>> {
++    let mut prefix = Vec::new();
++    while !prefix.ends_with(HEADER_END) {
++        assert!(prefix.len() < 64, "missing prefix terminator");
++        prefix.push(raw.read_u8().await.unwrap());
++    }
++    assert!((24..=64).contains(&prefix.len()));
++    assert!(
++        prefix[..prefix.len() - 4]
++            .iter()
++            .all(u8::is_ascii_alphabetic)
++    );
++
++    let mut auth = vec![0; FIXTURE_TOKEN.len() + 28];
++    raw.read_exact(&mut auth).await.unwrap();
++    auth[1] = !auth[1];
++    assert_eq!(&auth[..FIXTURE_TOKEN.len()], FIXTURE_TOKEN.as_bytes());
++    assert_eq!(auth[FIXTURE_TOKEN.len()], b':');
++    assert!(
++        auth[FIXTURE_TOKEN.len() + 1..]
++            .iter()
++            .all(u8::is_ascii_alphabetic)
++    );
++
++    let salt_byte = !raw.read_u8().await.unwrap();
++    raw.write_all(b"HTTP/1.1 200 OK\r\nServer: fixture\r\n")
++        .await
++        .unwrap();
++    raw.write_all(b"\r\n").await.unwrap();
++    let replay = concord_common::PeekedStream::new(vec![salt_byte], raw);
++    ProxyServerStream::from_stream(
++        SsContext::new_shared(ServerType::Server),
++        replay,
++        METHOD,
++        &MASTER_KEY,
++    )
++}
++
++#[test]
++fn viewturbo_marker_requires_an_original_aead_and_nonempty_token() {
++    for password in ["fixture#VT", "fixture#vIeWtUrBo", "测试#vt", "x#vt"] {
++        assert!(
++            ViewTurbo::from_password(METHOD, password, false)
++                .unwrap()
++                .is_some()
++        );
++    }
++    for password in [
++        "fixture",
++        "fixture#vt-extra",
++        "fixture#viewturbo ",
++        "\u{20ac}",
++        "\u{20ac}vt",
++    ] {
++        assert!(
++            ViewTurbo::from_password(METHOD, password, false)
++                .unwrap()
++                .is_none()
++        );
++    }
++    for password in ["#vt", "#VIEWTURBO"] {
++        assert!(ViewTurbo::from_password(METHOD, password, false).is_err());
++        assert!(node(443, password, false).is_err());
++    }
++    for kind in [
++        CipherKind::NONE,
++        CipherKind::AES_128_CTR,
++        CipherKind::AEAD2022_BLAKE3_AES_128_GCM,
++    ] {
++        assert!(
++            ViewTurbo::from_password(kind, "fixture#vt", false)
++                .unwrap()
++                .is_none()
++        );
++    }
++}
++
++#[tokio::test]
++async fn viewturbo_native_tcp_sends_eager_request_and_preserves_split_io() {
++    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let outbound = node(
++        listener.local_addr().unwrap().port(),
++        &format!("{FIXTURE_TOKEN}#VT"),
++        false,
++    )
++    .unwrap();
++    let peer = tokio::spawn(async move {
++        let (raw, _) = listener.accept().await.unwrap();
++        let mut ss = server_handshake(raw).await;
++        assert_eq!(
++            ss.handshake().await.unwrap().to_string(),
++            "fixture.test:443"
++        );
++        // Send before reading application data to prove the eager destination reached the peer.
++        ss.write_all(b"hello").await.unwrap();
++        let mut data = [0; 4];
++        ss.read_exact(&mut data).await.unwrap();
++        assert_eq!(&data, b"ping");
++        ss.write_all(b"pong").await.unwrap();
++        ss.shutdown().await.unwrap();
++    });
++    let env = test_env();
++    let cx = DialCx::new(&env, Initiator::Direct, None);
++    timeout(Duration::from_secs(5), async {
++        let stream = outbound
++            .connect(&cx, &Address::new("fixture.test", 443))
++            .await
++            .unwrap();
++        assert!(!stream.needs_handshake());
++        let (mut rx, mut tx) = stream.into_split();
++        let mut hello = [0; 5];
++        rx.read_exact(&mut hello).await.unwrap();
++        assert_eq!(&hello, b"hello");
++        tx.write_all(b"ping").await.unwrap();
++        let mut pong = [0; 4];
++        rx.read_exact(&mut pong).await.unwrap();
++        assert_eq!(&pong, b"pong");
++    })
++    .await
++    .unwrap();
++    settled(peer).await;
++}
++
++#[tokio::test]
++async fn ordinary_ss_still_uses_its_password_and_lazy_destination() {
++    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let password = "fixture#vt-not-a-marker";
++    let outbound = node(listener.local_addr().unwrap().port(), password, false).unwrap();
++    let peer = tokio::spawn(async move {
++        let (raw, _) = listener.accept().await.unwrap();
++        let master = md5::Md5::digest(password.as_bytes());
++        let mut ss = ProxyServerStream::from_stream(
++            SsContext::new_shared(ServerType::Server),
++            raw,
++            METHOD,
++            &master,
++        );
++        assert_eq!(
++            ss.handshake().await.unwrap().to_string(),
++            "fixture.test:443"
++        );
++        let mut data = [0; 4];
++        ss.read_exact(&mut data).await.unwrap();
++        assert_eq!(&data, b"ping");
++    });
++    let env = test_env();
++    let cx = DialCx::new(&env, Initiator::Direct, None);
++    timeout(Duration::from_secs(5), async {
++        let mut stream = outbound
++            .connect(&cx, &Address::new("fixture.test", 443))
++            .await
++            .unwrap();
++        assert!(stream.needs_handshake());
++        stream.write_all(b"ping").await.unwrap();
++    })
++    .await
++    .unwrap();
++    settled(peer).await;
++}
++
++#[tokio::test]
++async fn viewturbo_native_udp_uses_the_fixed_key_without_outer_auth() {
++    let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
++    let outbound = node(
++        peer.local_addr().unwrap().port(),
++        &format!("{FIXTURE_TOKEN}#vt"),
++        false,
++    )
++    .unwrap();
++    let fixture = tokio::spawn(async move {
++        let mut wire = [0u8; 64];
++        let (len, from) = peer.recv_from(&mut wire).await.unwrap();
++        let (salt, encrypted) = wire[..len].split_at_mut(16);
++        assert_eq!(len, 16 + 7 + 4 + 16);
++        assert!(Cipher::new(METHOD, &MASTER_KEY, salt).decrypt_packet(encrypted));
++        assert_eq!(&encrypted[..11], b"\x01\xc0\x00\x02\x01\x00\x35ping");
++
++        let synthetic_salt = [0x19; 16];
++        let mut response = synthetic_salt.to_vec();
++        response.extend_from_slice(b"\x01\xc0\x00\x02\x01\x00\x35pong");
++        response.resize(response.len() + METHOD.tag_len(), 0);
++        Cipher::new(METHOD, &MASTER_KEY, &synthetic_salt).encrypt_packet(&mut response[16..]);
++        peer.send_to(&response, from).await.unwrap();
++    });
++    let env = test_env();
++    let cx = DialCx::new(&env, Initiator::Direct, None);
++    let target = Address::new("192.0.2.1", 53);
++    timeout(Duration::from_secs(5), async {
++        let session = outbound.associate(&cx, &target).await.unwrap();
++        let mut data = PacketBuf::with_headroom(session.headroom());
++        data.extend_from_slice(b"ping");
++        send_packet(session.as_ref(), &mut data, &target)
++            .await
++            .unwrap();
++        let (received, from) = recv_packet(session.as_ref()).await.unwrap();
++        assert_eq!(received.as_slice(), b"pong");
++        assert_eq!(from, target);
++        session.close();
++    })
++    .await
++    .unwrap();
++    settled(fixture).await;
++}
++
++#[tokio::test]
++async fn viewturbo_uot_keeps_the_native_v2_request_and_datagram_codec() {
++    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let outbound = node(
++        listener.local_addr().unwrap().port(),
++        &format!("{FIXTURE_TOKEN}#viewTurbo"),
++        true,
++    )
++    .unwrap();
++    let target = Address::new("192.0.2.1", 53);
++    let expected_target = target.clone();
++    let peer = tokio::spawn(async move {
++        let (raw, _) = listener.accept().await.unwrap();
++        let mut ss = server_handshake(raw).await;
++        assert_eq!(
++            ss.handshake().await.unwrap().to_string(),
++            "sp.v2.udp-over-tcp.arpa:0"
++        );
++        let mut request = vec![0];
++        SOCKS.write(&expected_target, &mut request).unwrap();
++        let mut framed = Vec::new();
++        UOT.write(&expected_target, &mut framed).unwrap();
++        framed.extend_from_slice(b"\0\x04ping");
++        request.extend_from_slice(&framed);
++        let mut upload = vec![0; request.len()];
++        ss.read_exact(&mut upload).await.unwrap();
++        assert_eq!(upload, request);
++        framed.truncate(framed.len() - 4);
++        framed.extend_from_slice(b"pong");
++        ss.write_all(&framed).await.unwrap();
++        ss.shutdown().await.unwrap();
++    });
++    let env = test_env();
++    let cx = DialCx::new(&env, Initiator::Direct, None);
++    timeout(Duration::from_secs(5), async {
++        let session = outbound.associate(&cx, &target).await.unwrap();
++        let mut data = PacketBuf::with_headroom(session.headroom());
++        data.extend_from_slice(b"ping");
++        send_packet(session.as_ref(), &mut data, &target)
++            .await
++            .unwrap();
++        let (received, from) = recv_packet(session.as_ref()).await.unwrap();
++        assert_eq!(received.as_slice(), b"pong");
++        assert_eq!(from, target);
++        session.close();
++    })
++    .await
++    .unwrap();
++    settled(peer).await;
++}
++
++#[tokio::test]
++async fn viewturbo_response_skip_is_bounded_and_preserves_coalesced_salt() {
++    let mut coalesced = b"HTTP/1.1 503 Unavailable\r\n\r\nSALT".as_slice();
++    let mut skip = ResponseHead::new();
++    let mut wide = [0; 32];
++    let mut buf = ReadBuf::new(&mut wide);
++    std::future::poll_fn(|cx| skip.poll_read(&mut coalesced, cx, &mut buf))
++        .await
++        .unwrap();
++    assert_eq!(buf.filled(), b"SALT");
++    assert!(coalesced.is_empty());
++
++    let mut head = vec![b'x'; 8192 - HEADER_END.len()];
++    head.extend_from_slice(HEADER_END);
++    head.extend_from_slice(b"SALT");
++    let mut head = head.as_slice();
++    let mut skip = ResponseHead::new();
++    let mut window = [0; 17];
++    let mut buf = ReadBuf::new(&mut window);
++    std::future::poll_fn(|cx| skip.poll_read(&mut head, cx, &mut buf))
++        .await
++        .unwrap();
++    let mut observed = buf.filled().to_vec();
++    head.read_to_end(&mut observed).await.unwrap();
++    assert_eq!(observed, b"SALT");
++
++    for (wire, expected) in [
++        (vec![b'x'; 8192], io::ErrorKind::InvalidData),
++        (
++            b"HTTP/1.1 200 OK\r\n\r".to_vec(),
++            io::ErrorKind::UnexpectedEof,
++        ),
++    ] {
++        let mut skip = ResponseHead::new();
++        let mut wire = wire.as_slice();
++        let mut buf = ReadBuf::new(&mut window);
++        let err = std::future::poll_fn(|cx| skip.poll_read(&mut wire, cx, &mut buf))
++            .await
++            .unwrap_err();
++        assert_eq!(err.kind(), expected);
++        assert!(buf.filled().is_empty());
++    }
++}
++
++#[tokio::test]
++async fn viewturbo_salt_mask_survives_partial_and_pending_writes() {
++    let (mut near, mut far) = duplex(1);
++    let mut mask = RequestSalt(true);
++    let tx = async {
++        let mut bytes = b"abcd".as_slice();
++        while !bytes.is_empty() {
++            let n = std::future::poll_fn(|cx| mask.poll_write(&mut near, cx, bytes))
++                .await
++                .unwrap();
++            assert!(n > 0);
++            bytes = &bytes[n..];
++        }
++    };
++    let rx = async {
++        let mut bytes = [0; 4];
++        far.read_exact(&mut bytes).await.unwrap();
++        assert_eq!(bytes, [!b'a', b'b', b'c', b'd']);
++    };
++    timeout(Duration::from_secs(5), async {
++        tokio::join!(tx, rx);
++    })
++    .await
++    .unwrap();
++}
+diff --git a/crates/proxy/src/trojan.rs b/crates/proxy/src/trojan.rs
+index b9e21945d20afac61e902c22a92ac045ae668ced..edaf865509dacd28feff2bd094d1ed648f786b16 100644
+--- a/crates/proxy/src/trojan.rs
++++ b/crates/proxy/src/trojan.rs
+@@ -6,6 +6,7 @@ use concord_common::{
+     Address, BoxStream, DialCx, Outbound, OutboundInfo, OutboundKind, PacketBuf, PacketSession,
+ };
+ use concord_config::proxy::{ProxyDef, TrojanOpts};
++use md5::Md5;
+ use sha2::{Digest, Sha224};
+ use shadowsocks::context::SharedContext;
+ use shadowsocks::crypto::CipherKind;
+@@ -44,8 +45,17 @@ struct Trojan {
+     ss: Option<SsLayer>,
+ }
+ 
+-fn password_key(password: &str) -> [u8; 56] {
+-    let digest = Sha224::digest(password.as_bytes());
++fn password_key(password: &str, mpw: &str) -> [u8; 56] {
++    let digest = if mpw.is_empty() {
++        Sha224::digest(password.as_bytes())
++    } else {
++        let mut md5 = Md5::new();
++        md5.update(password.as_bytes());
++        md5.update(mpw.as_bytes());
++        let mut effective = [0; 32];
++        let _ = hex::encode_to_slice(md5.finalize(), &mut effective);
++        Sha224::digest(effective)
++    };
+     let mut out = [0u8; 56];
+     let _ = hex::encode_to_slice(digest, &mut out);
+     out
+@@ -256,11 +266,15 @@ pub(crate) fn build(
+             def.common.udp,
+         ),
+         link,
+-        key: password_key(&opts.password),
++        key: password_key(&opts.password, &opts.mpw),
+         ss: ss_layer(opts)?,
+     }))
+ }
+ 
++#[cfg(test)]
++#[path = "trojan_fastup_tests.rs"]
++mod fastup_tests;
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -268,11 +282,19 @@ mod tests {
+     #[test]
+     fn the_key_is_the_hex_sha224_of_the_password() {
+         assert_eq!(
+-            &password_key("password"),
++            &password_key("password", ""),
+             b"d63dc919e201d7bc4c825630d2cf25fdc93d4b2f0d46706d29038d01"
+         );
+     }
+ 
++    #[test]
++    fn fastup_key_matches_go_for_a_utf8_modifier() {
++        assert_eq!(
++            &password_key("fixture-password", "fixture-mpw-ü"),
++            b"36e35b7ea2a8172c64bf0fd64828b83b4dedd7e9f092c29176db81f4"
++        );
++    }
++
+     #[test]
+     fn frames_round_trip() {
+         let dst = Address::new("example.com", 53);
+diff --git a/crates/proxy/src/trojan_fastup_tests.rs b/crates/proxy/src/trojan_fastup_tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..1a99f9e6f9cbebdaf9801124dbe5f0283f1184a8
+--- /dev/null
++++ b/crates/proxy/src/trojan_fastup_tests.rs
+@@ -0,0 +1,141 @@
++#![allow(
++    clippy::disallowed_methods,
++    clippy::unwrap_used,
++    reason = "the test runs a local TLS peer"
++)]
++
++use std::sync::Arc;
++use std::time::Duration;
++
++use bytes::Bytes;
++use concord_common::{Address, DialCx, Initiator, Outbound};
++use concord_config::{Capabilities, ProxyParse, parse_proxy};
++use serde_json::{Value, json};
++use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
++use tokio::net::TcpListener;
++use tokio::sync::oneshot;
++
++use super::{BuildCtx, CRLF};
++use crate::testing::{settled, test_env};
++
++const KEY: &[u8] = b"36e35b7ea2a8172c64bf0fd64828b83b4dedd7e9f092c29176db81f4";
++
++async fn read_exactly(io: &mut (impl AsyncRead + Unpin), expected: &[u8]) {
++    let mut wire = vec![0; expected.len()];
++    io.read_exact(&mut wire).await.unwrap();
++    assert_eq!(wire, expected);
++}
++
++async fn trojan_header(io: &mut (impl AsyncRead + Unpin), target: &[u8]) {
++    read_exactly(io, KEY).await;
++    read_exactly(io, b"\r\n\x01").await;
++    read_exactly(io, target).await;
++    read_exactly(io, CRLF).await;
++}
++
++async fn h2mux_peer(io: impl AsyncRead + AsyncWrite + Unpin, mut stop: oneshot::Receiver<()>) {
++    let mut h2 = h2::server::handshake(io).await.unwrap();
++    let (req, mut reply) = h2.accept().await.unwrap().unwrap();
++    assert_eq!(req.method(), http::Method::CONNECT);
++    assert_eq!(req.uri().authority().unwrap().as_str(), "localhost");
++    let mut body = req.into_body();
++    let mut sink = reply.send_response(http::Response::new(()), false).unwrap();
++    let peer = async {
++        let expected = b"\0\0\x03\x0cfixture.test\x01\xbbping";
++        let mut sent = Vec::new();
++        while sent.len() < expected.len() {
++            let chunk = body.data().await.unwrap().unwrap();
++            body.flow_control().release_capacity(chunk.len()).unwrap();
++            sent.extend_from_slice(&chunk);
++        }
++        assert_eq!(sent, expected);
++        sink.send_data(Bytes::from_static(b"\0pong"), true).unwrap();
++    };
++    let drive = async {
++        tokio::select! {
++            result = std::future::poll_fn(|cx| h2.poll_closed(cx)) => result.unwrap(),
++            _ = &mut stop => (),
++        }
++    };
++    tokio::join!(peer, drive);
++}
++
++fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
++    let made = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
++    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
++    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
++        rustls::crypto::aws_lc_rs::default_provider(),
++    ))
++    .with_safe_default_protocol_versions()
++    .unwrap()
++    .with_no_client_auth()
++    .with_single_cert(vec![made.cert.der().clone()], key.into())
++    .unwrap();
++    tokio_rustls::TlsAcceptor::from(Arc::new(config))
++}
++
++fn node(port: u16, mux: bool) -> Arc<dyn Outbound> {
++    let mut raw = json!({
++        "name": "fastup-fixture", "type": "trojan", "server": "localhost", "port": port,
++        "password": "fixture-password", "mpw": "fixture-mpw-ü", "skip-cert-verify": true,
++    });
++    if !mux {
++        raw["smux"] = json!({"enabled": false});
++    }
++    let Value::Object(raw) = raw else {
++        unreachable!()
++    };
++    let ProxyParse::Ok(def) = parse_proxy(&raw, &Capabilities::full()).unwrap() else {
++        panic!("unexpected quarantine");
++    };
++    crate::build_outbound(
++        &def,
++        &BuildCtx::new(concord_tls::TrustStore::new(b"", Vec::new())),
++    )
++    .unwrap()
++}
++
++async fn verify_wire(mux: bool) {
++    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let outbound = node(listener.local_addr().unwrap().port(), mux);
++    let acceptor = tls_acceptor();
++    let (stop_tx, stop_rx) = oneshot::channel();
++    let peer = tokio::spawn(async move {
++        let (raw, _) = listener.accept().await.unwrap();
++        let mut tls = acceptor.accept(raw).await.unwrap();
++        if mux {
++            trojan_header(&mut tls, b"\x03\x14sp.mux.sing-box.arpa\x01\xbc").await;
++            read_exactly(&mut tls, &[0, 2]).await;
++            h2mux_peer(tls, stop_rx).await;
++        } else {
++            trojan_header(&mut tls, b"\x03\x0cfixture.test\x01\xbb").await;
++            read_exactly(&mut tls, b"ping").await;
++            tls.write_all(b"pong").await.unwrap();
++            tls.flush().await.unwrap();
++        }
++    });
++    let env = test_env();
++    let cx = DialCx::new(&env, Initiator::Direct, None);
++    tokio::time::timeout(Duration::from_secs(5), async {
++        let mut stream = outbound
++            .connect(&cx, &Address::new("fixture.test", 443))
++            .await
++            .unwrap();
++        stream.write_all(b"ping").await.unwrap();
++        read_exactly(&mut stream, b"pong").await;
++        let _ = stop_tx.send(());
++    })
++    .await
++    .unwrap();
++    settled(peer).await;
++}
++
++#[tokio::test]
++async fn fastup_wraps_derived_trojan_in_native_h2mux_by_default() {
++    verify_wire(true).await;
++}
++
++#[tokio::test]
++async fn fastup_explicit_disable_still_uses_derived_trojan_header() {
++    verify_wire(false).await;
++}
+diff --git a/crates/proxy/src/x365.rs b/crates/proxy/src/x365.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c6eed5d9cd5fb13f1131425b4a675202b65971be
+--- /dev/null
++++ b/crates/proxy/src/x365.rs
+@@ -0,0 +1,302 @@
++use std::io;
++use std::pin::Pin;
++use std::sync::Arc;
++use std::task::{Context, Poll, ready};
++
++use async_trait::async_trait;
++use concord_common::{
++    Address, BoxStream, CoreError, DialCx, Outbound, OutboundInfo, OutboundKind, PacketBuf,
++    PacketSession, Stream,
++};
++use concord_config::proxy::{ProxyDef, Transport, X365Opts};
++use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
++
++use crate::addr_codec::VMESS;
++use crate::ctx::{BuildCtx, BuildError};
++use crate::dgram::{Decoded, Decoder, Encoder, StreamSession};
++use crate::lazy::{HeadFirst, Kick};
++use crate::link::{Flavor, LinkSpec, build_link};
++use crate::node::{Link, info_for};
++use crate::util::invalid_data;
++use crate::vmess::crypto::user_id;
++
++const MAGIC: &[u8; 4] = b"X365";
++const TCP: u8 = 1;
++const UDP: u8 = 2;
++const XHTTP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
++
++struct X365 {
++    info: OutboundInfo,
++    link: Link,
++    udp_link: Option<Link>,
++    user: [u8; 16],
++}
++
++fn header(user: &[u8; 16], cmd: u8, dst: &Address) -> io::Result<Vec<u8>> {
++    let mut out = Vec::with_capacity(22 + VMESS.len(dst));
++    out.extend_from_slice(MAGIC);
++    out.extend_from_slice(&[1, cmd]);
++    out.extend_from_slice(user);
++    VMESS.write(dst, &mut out)?;
++    Ok(out)
++}
++
++struct Response {
++    inner: HeadFirst<BoxStream>,
++    head: [u8; 5],
++    have: usize,
++    failed: bool,
++}
++
++impl Response {
++    fn new(io: BoxStream, request: Vec<u8>) -> Self {
++        Self {
++            inner: HeadFirst::new(io, request),
++            head: [0; 5],
++            have: 0,
++            failed: false,
++        }
++    }
++}
++
++impl AsyncRead for Response {
++    fn poll_read(
++        self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++        out: &mut ReadBuf<'_>,
++    ) -> Poll<io::Result<()>> {
++        let this = self.get_mut();
++        if out.remaining() == 0 {
++            return Poll::Ready(Ok(()));
++        }
++        if this.failed {
++            return Poll::Ready(Err(invalid_data("x365: invalid response")));
++        }
++        while this.have < this.head.len() {
++            let mut read = ReadBuf::new(&mut this.head[this.have..]);
++            ready!(Pin::new(&mut this.inner).poll_read(cx, &mut read))?;
++            if read.filled().is_empty() {
++                this.failed = true;
++                return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
++            }
++            this.have += read.filled().len();
++            if this.have == this.head.len() && this.head.get(..4) != Some(MAGIC.as_slice()) {
++                this.failed = true;
++                return Poll::Ready(Err(invalid_data("x365: invalid response")));
++            }
++        }
++        Pin::new(&mut this.inner).poll_read(cx, out)
++    }
++}
++
++impl AsyncWrite for Response {
++    fn poll_write(
++        self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++        data: &[u8],
++    ) -> Poll<io::Result<usize>> {
++        Pin::new(&mut self.get_mut().inner).poll_write(cx, data)
++    }
++    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
++    }
++    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
++    }
++}
++
++impl Stream for Response {}
++
++struct PacketFrames;
++
++impl Encoder for PacketFrames {
++    fn headroom(&self) -> usize {
++        2
++    }
++    fn encode(&self, pkt: &mut PacketBuf, _dst: &Address) -> io::Result<()> {
++        let n = u16::try_from(pkt.len()).map_err(|_| invalid_data("x365: datagram too long"))?;
++        pkt.prepend(2).copy_from_slice(&n.to_be_bytes());
++        Ok(())
++    }
++}
++
++impl Decoder for PacketFrames {
++    fn decode(&mut self, input: &mut [u8]) -> io::Result<Decoded> {
++        let Some(&[hi, lo]) = input.get(..2) else {
++            return Ok(Decoded::NeedMore);
++        };
++        let end = 2 + usize::from(u16::from_be_bytes([hi, lo]));
++        if input.len() < end {
++            return Ok(Decoded::NeedMore);
++        }
++        Ok(Decoded::Packet {
++            addr: None,
++            payload: 2..end,
++            consumed: end,
++        })
++    }
++}
++
++#[async_trait]
++impl Outbound for X365 {
++    fn info(&self) -> &OutboundInfo {
++        &self.info
++    }
++
++    async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
++        let req = header(&self.user, TCP, dst)?;
++        let io = self.link.open(cx).await?;
++        Ok(Box::new(Kick::new(Response::new(io, req))))
++    }
++
++    async fn associate(
++        &self,
++        cx: &DialCx<'_>,
++        hint: &Address,
++    ) -> io::Result<Arc<dyn PacketSession>> {
++        if !self.info.udp {
++            return Err(CoreError::UdpUnsupported(self.info.name.to_string()).into());
++        }
++        let req = header(&self.user, UDP, hint)?;
++        let link = self.udp_link.as_ref().unwrap_or(&self.link);
++        let io = Box::new(Response::new(link.open(cx).await?, req));
++        Ok(Arc::new(StreamSession::new(
++            io,
++            PacketFrames,
++            PacketFrames,
++            hint.clone(),
++            link.tasks(),
++        )))
++    }
++
++    fn multi_destination_udp(&self) -> bool {
++        false
++    }
++}
++
++fn xhttp_user_agent(transport: &mut Transport) {
++    let Transport::Xhttp(xhttp) = transport else {
++        return;
++    };
++    let add = |headers: &mut indexmap::IndexMap<String, String>| {
++        if !headers
++            .keys()
++            .any(|key| key.eq_ignore_ascii_case("user-agent"))
++        {
++            headers.insert("User-Agent".into(), XHTTP_UA.into());
++        }
++    };
++    add(&mut xhttp.headers);
++    if let Some(headers) = xhttp.download.as_mut().and_then(|d| d.headers.as_mut()) {
++        add(headers);
++    }
++}
++
++pub(crate) fn build(
++    def: &ProxyDef,
++    opts: &X365Opts,
++    ctx: &BuildCtx,
++) -> Result<Arc<dyn Outbound>, BuildError> {
++    let mut transport = opts.transport.clone();
++    xhttp_user_agent(&mut transport);
++    let link = |transport| {
++        build_link(
++            LinkSpec {
++                def,
++                server: &opts.server,
++                port: opts.port,
++                tls: &opts.tls,
++                transport,
++                flavor: Flavor::Vless,
++            },
++            ctx,
++        )
++    };
++    // The Go adapter uses a bare TCP/TLS carrier for UDP, except for gRPC and XHTTP.
++    let udp_link = (def.common.udp
++        && !matches!(
++            transport,
++            Transport::Tcp | Transport::Grpc(_) | Transport::Xhttp(_)
++        ))
++    .then(|| link(&Transport::Tcp))
++    .transpose()?;
++    Ok(Arc::new(X365 {
++        info: info_for(
++            def,
++            OutboundKind::X365,
++            &opts.server,
++            opts.port,
++            def.common.udp,
++        ),
++        link: link(&transport)?,
++        udp_link,
++        user: user_id(&opts.uuid),
++    }))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use concord_config::proxy::XhttpOpts;
++    use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
++
++    #[tokio::test]
++    async fn mg_x365_request_and_fragmented_response() {
++        let request = header(&[0x22; 16], TCP, &Address::new("192.0.2.4", 443)).unwrap();
++        assert_eq!(&request[..6], b"X365\x01\x01");
++        assert_eq!(&request[22..], &[0x01, 0xbb, 0x01, 192, 0, 2, 4]);
++        let (io, mut remote) = duplex(3);
++        let mut client = Response::new(Box::new(io), request.clone());
++        let echo = async move {
++            let mut rx = vec![0; request.len() + 4];
++            remote.read_exact(&mut rx).await.unwrap();
++            assert_eq!(&rx[..request.len()], request.as_slice());
++            assert_eq!(&rx[request.len()..], b"ping");
++            remote.write_all(b"X365\x00pong").await.unwrap();
++        };
++        let exchange = async {
++            client.write_all(b"ping").await.unwrap();
++            let mut reply = [0; 4];
++            client.read_exact(&mut reply).await.unwrap();
++            assert_eq!(&reply, b"pong");
++        };
++        tokio::time::timeout(std::time::Duration::from_secs(3), async {
++            tokio::join!(echo, exchange);
++        })
++        .await
++        .unwrap();
++    }
++
++    #[test]
++    fn mg_x365_preserves_explicit_agent_and_data_boundary() {
++        let mut t = Transport::Xhttp(Box::new(XhttpOpts::default()));
++        xhttp_user_agent(&mut t);
++        let Transport::Xhttp(o) = &mut t else {
++            panic!("transport changed");
++        };
++        assert_eq!(o.headers["User-Agent"], XHTTP_UA);
++        o.headers.clear();
++        o.headers.insert("user-agent".into(), "fixture".into());
++        xhttp_user_agent(&mut t);
++        let Transport::Xhttp(o) = t else {
++            panic!("transport changed");
++        };
++        assert_eq!(o.headers.len(), 1);
++        assert_eq!(o.headers["user-agent"], "fixture");
++        let mut frame = PacketBuf::with_headroom(2);
++        frame.extend_from_slice(b"data");
++        PacketFrames
++            .encode(&mut frame, &Address::new("2001:db8::3", 53))
++            .unwrap();
++        assert_eq!(frame.as_slice(), b"\0\x04data");
++        let Decoded::Packet {
++            addr: None,
++            payload,
++            consumed: 6,
++        } = PacketFrames.decode(&mut frame.as_slice().to_vec()).unwrap()
++        else {
++            panic!("frame not decoded");
++        };
++        assert_eq!(payload, 2..6);
++    }
++}
+diff --git a/crates/proxy/testdata/ninja-go-aes128-pass.hex b/crates/proxy/testdata/ninja-go-aes128-pass.hex
+new file mode 100644
+index 0000000000000000000000000000000000000000..29cbbb79245410329dac650a708866fc32a2a10f
+--- /dev/null
++++ b/crates/proxy/testdata/ninja-go-aes128-pass.hex
+@@ -0,0 +1,6 @@
++# Original Go ninja.NewConn over ninja.NewPassConn / NewPassServerConn.
++# AES-128-GCM both layers, test-main / test-node / test-pass, Pass min padding 5.
++# Client destination dst.example.test:443; each direction has two Go Write calls.
++# Client wire, then responder wire, one hex line each.
++6efb6f1b2458f03e23ae57eb713d926510e02fbc070fafcefb117df4e7aa29a65a2470a05fc5c1b19bc68d708d7589c639ce76b93636c8dbee2ed59a2b953cf130639b80ab46a3bb404166d42401b5a9d86f382c74127be3dca469373393c2a3a91d6f2e27c311c12a2a1ebe5f997408a6a04a13158d3a75e7257109c343356a3f5c8b2723b3589d8650552440c03050984af0a30a78e3048cfca001b4c9e550a17a0b90fcc2d89b9011dc3969accdf85090feadfe2e0d6f920dac83125adf008bd5dae07a311d9e43a3fb7e10db9283781cfdae389eef776d0b2aa0a046a21f4bc77dbf3181abfbadb1685fe73d8d079f266913be0184747101fd19be0fa189d8a33b8052d6cfdbbf9d9bc135c26923f9560a34f713ab299524d0c5de33269b0ff641d2c3f5907b3b27bff16cacfe1be37599b13289dd437ca24cbca26a8a2aa77326e614f716c0d244a82b18a5097693ac9ea3793d120f13e224ddb4987b8a790aba5b1e7bcd1cd95b7dcacb5593ad45bafb0b82b67a678814eded58a778f6b140754406cfe70f7b8dc91e4582bdcfb2cd2283032a748ac550e7d6f9c28e0fa70ce860962ebb4caf38e8e0feb06f54d76067c8c0e91d7a1929bc9710bf4e09962001e20013efb43cc1fc9ccd2df2eb7abd9a9b7d57a9b32d1795ea610950ca460cd1b2f310646e25b7e50669bdc286e68f43c16e0a652d6ba6380a6e41fe14c2d986a3d4a428cc8d58a78871098c0998891d076475233373e8dca3af7a625b10a138cd426a4f34739decc4616920a4f14839477aea3ee14197d7e84a9349effa8d8bb56599ff19789e5058fd23b0e62ba90da47f304a34e70ef1856fb15f6cb7ae7013b1e0e74b2587a1d6f85d5e97827bb9ffe27ce14299d4e326bcd570c2029a145f3edc4b50241762dbcc548dcaecf38ffb37fd22be8901517fe9e7139236d33f5b216b31b953cc5491c652758b1eb14dc7c28b6b7fd20e3664a8cfe2eda0e59b34bfdca9f7635e0fb7f9b342996b7f2350e6c9a91e315376cfa947f110e8fa92b535c758a36e634fef2d03b11ef1adf2d688034b69a959b2f076b1df0df0c298c2
++397d2f78b9820ee928041d9ab3955220abe2013f30d185f249fca2dddf60825ad974f9f55b258879094784eed7ba3c095c253e60f964d65236331ba67007c89e14b1b6ef9ae089224f9446dcfa190597e1381896d7875abc458da3640f193afba8e243606da6f80eabadc099f1ff92dd3dfa761941f513fae834c42e2de295443af1d300486c25c715e360fbb308d2ddb913cfd47bc8fb4e5ba4d52c17e0d3e6d384d47d5a73316aa723ca851a4d8b8542aa6b980c5aaa5aaa48795767f2e8aa4b4cb4476d46b3ee24e296d3cc30cc9fa886707e3135aabe124f4b177b00def5025c600ccfdea94819313f0af1b24e29c087c1e8a7dfa44af7f6f7a0484d4596f04e2bb01e83d76223285936e22035d75968038cfc05a1f3662518a774a8371801da06de25d465624ba1ec29e1760cc3784dafed351889545aa77e68e11e79201798b8f5fec8f43d814485df0a20e4458eb03466bbf4b5b55c1ce9b936d0d06a771044382b52b5b691d8e3a898c8dc66a0961f9584a10a3077dd816fb04d2103bfdebcd799a8d56a09e11e11193fe080f61bd6eaea2b121584365da61f6ecb52718f9554e57bf81b6e7f5d72e03352d7f5d9dc0c2c8dfe8ae10253c21c69f9428d061446a5b266a303548ac0cc57ca123d188a02d8f6ca93d3803765cae52f98966843a7973539b325dec0
+diff --git a/crates/transport/src/lib.rs b/crates/transport/src/lib.rs
+index fc5595b01d0cd18a3aeb3b3223df61d89adfa6f2..25baef7f173920c1bd07165a1ac6ac3d4fc9848f 100644
+--- a/crates/transport/src/lib.rs
++++ b/crates/transport/src/lib.rs
+@@ -78,6 +78,9 @@ pub fn shadow_tls_dial(dial: DialFn, client: Arc<ShadowTlsClient>, host: String)
+ #[derive(Clone)]
+ pub enum Layer {
+     Ws(WsOptions),
++    NinjaWs {
++        path: String,
++    },
+     /// Dials for itself, so it ignores any stream handed to `apply`.
+     Grpc(Arc<GunClient>),
+     H2(H2Options),
+@@ -153,6 +156,9 @@ impl TransportStack {
+                 (Layer::Ws(opts), Some(stream)) => {
+                     ws::apply(stream, opts, target_host, &self.tasks).await?
+                 }
++                (Layer::NinjaWs { path }, Some(stream)) => {
++                    ws::connect_ninja(stream, path, target_host).await?
++                }
+                 (Layer::H2(opts), Some(stream)) => {
+                     h2_transport::connect(stream, opts, &self.tasks).await?
+                 }
+diff --git a/crates/transport/src/ws/mod.rs b/crates/transport/src/ws/mod.rs
+index ba2a3ca5c435501ee2459b69b43362932fff5c9f..768969a6d974f71530e3f853c02f7a4415345f5f 100644
+--- a/crates/transport/src/ws/mod.rs
++++ b/crates/transport/src/ws/mod.rs
+@@ -1,6 +1,9 @@
+ mod disguise;
+ mod frame;
+ mod lazy;
++mod ninja;
++
++pub(crate) use ninja::connect as connect_ninja;
+ 
+ use std::io;
+ use std::pin::Pin;
+diff --git a/crates/transport/src/ws/ninja.rs b/crates/transport/src/ws/ninja.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ded5ba7a076b6b63f3c6c7b6cd0e50a72788108a
+--- /dev/null
++++ b/crates/transport/src/ws/ninja.rs
+@@ -0,0 +1,94 @@
++use std::io;
++
++use base64::Engine as _;
++use base64::engine::general_purpose::STANDARD;
++use concord_common::{BoxStream, PeekedStream};
++use http::uri::{Authority, PathAndQuery};
++use sha1::{Digest, Sha1};
++use tokio::io::AsyncWriteExt;
++
++use super::WsStream;
++use crate::http1::{HeadReader, ResponseHead, invalid};
++
++pub(crate) async fn connect(mut io: BoxStream, path: &str, host: &str) -> io::Result<BoxStream> {
++    let nonce = STANDARD.encode(rand::random::<[u8; 16]>());
++    let request = request(path, host, &nonce)?;
++    io.write_all(request.as_bytes()).await?;
++    io.flush().await?;
++    let mut reader = HeadReader::default();
++    let head = reader.read_head(&mut io).await?;
++    validate_response(
++        &ResponseHead::parse(&head).map_err(|_| invalid("invalid Ninja WS upgrade"))?,
++        &nonce,
++    )?;
++    Ok(Box::new(WsStream::new(
++        PeekedStream::new(reader.into_rest(), io),
++        true,
++    )))
++}
++
++fn validate_response(response: &ResponseHead, nonce: &str) -> io::Result<()> {
++    super::check_upgrade(response).map_err(|_| invalid("invalid Ninja WS upgrade"))?;
++    let mut sha = Sha1::new();
++    sha.update(nonce.as_bytes());
++    sha.update(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
++    let accept = STANDARD.encode(sha.finalize());
++    let mut values = response
++        .headers
++        .iter()
++        .filter(|(key, _)| key.eq_ignore_ascii_case("Sec-WebSocket-Accept"));
++    if !values.next().is_some_and(|(_, value)| *value == accept) || values.next().is_some() {
++        return Err(invalid("invalid Ninja WS accept key"));
++    }
++    Ok(())
++}
++
++fn request(path: &str, host: &str, nonce: &str) -> io::Result<String> {
++    if !path.starts_with('/') || path.parse::<PathAndQuery>().is_err() || path.contains('#') {
++        return Err(invalid("invalid Ninja WS path"));
++    }
++    let host = if host.parse::<std::net::Ipv6Addr>().is_ok() {
++        format!("[{host}]")
++    } else {
++        host.to_owned()
++    };
++    if host.contains('@') || host.parse::<Authority>().is_err() {
++        return Err(invalid("invalid Ninja WS host"));
++    }
++    Ok(format!(
++        "GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {nonce}\r\n\r\n"
++    ))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn ninja_request_preserves_the_path_and_uses_one_host_header() {
++        assert_eq!(
++            request("/chat?ed=2&x=%2f", "ws.example.test", "nonce").unwrap(),
++            "GET /chat?ed=2&x=%2f HTTP/1.1\r\nHost: ws.example.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: nonce\r\n\r\n"
++        );
++        assert!(request("/a\r\nx: b", "ws.example.test", "nonce").is_err());
++        assert!(request("/a", "ws.example.test\r\nx: b", "nonce").is_err());
++    }
++
++    #[test]
++    fn ninja_ws_requires_status_upgrade_and_accept_proof() {
++        let nonce = "dGhlIHNhbXBsZSBub25jZQ==";
++        let valid = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
++        let check =
++            |raw: &str| validate_response(&ResponseHead::parse(raw.as_bytes()).unwrap(), nonce);
++        assert!(check(valid).is_ok());
++        for change in [
++            valid.replace("101", "200"),
++            valid.replace("Upgrade: websocket\r\n", ""),
++            valid.replace("Connection: keep-alive, Upgrade\r\n", ""),
++            valid.replace("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n", ""),
++            valid.replace("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", "wrong"),
++        ] {
++            assert!(check(&change).is_err());
++        }
++    }
++}
+diff --git a/docs/compatibility.md b/docs/compatibility.md
+index 5ab84fc9e94905263ff8e14d6afb7fb103bb53ac..6daf51b39eea674a8d89c3e2fc9ca80848dfc909 100644
+--- a/docs/compatibility.md
++++ b/docs/compatibility.md
+@@ -194,6 +194,13 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
+   QUIC datagram capacity and oversized packets are dropped without retiring the tunnel or returning PMTU ICMP.
+   H2 drops received capsules larger than the configured MTU. The `masque-l4` benchmark uses a local H3
+   CONNECT peer and covers TCP.
++- **Ninja:** client-only TCP, optionally over TLS and WebSocket and with Pass framing. `node_password` is the
++  node token password, separate from `password`; Pass takes its own `pass-opts.password` and the original
++  underscore padding keys. `udp: true` is warned and does not enable UDP. `ws-opts` is ignored with TCP, and
++  only `path` and `headers.Host` apply with `network: ws`. Chrome maps to Concord's Chrome 120 profile (the
++  reference's uTLS preset); the native TLS backend is not a byte-identical implementation of uTLS. WebSocket
++  sends one Host and requires a valid Upgrade, Connection and Accept response. Ninja checks both AEAD records
++  and the responder's role and token before returning payload.
+ - **mieru:** both transports work against mihomo's mieru listener; the UDP transport with a `dialer-proxy` is
+   rejected when the node is built, and padding statistics are approximated.
+ - **Hysteria2 `realm-opts`:** works against mihomo's `hysteria2-realm` listener, including through two NATs; it speaks
+diff --git a/schema/config-schema.json b/schema/config-schema.json
+index f4bcfacda34f57319e16950fa06f6193f814ec72..0b04f21fbc1d6048b32aa09e109a38c324002e2e 100644
+--- a/schema/config-schema.json
++++ b/schema/config-schema.json
+@@ -494,6 +494,9 @@
+       "http"
+     ],
+     "t1": [
++      "ninja",
++      "x365",
++      "xhttp",
+       "wireguard",
+       "masque",
+       "hysteria",

@@ -36,7 +36,7 @@ class Window implements WindowPort {
 
   Future<void> init(int version, WindowProps props) async {
     if (!safeModeBuild) {
-      if (system.isWindows) {
+      if (system.isWindows && !mgBuild) {
         unawaited(protocol.registerWindows(protocolSchemes));
       }
       if (system.isLinux) {

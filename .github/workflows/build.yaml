@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - '**'
+      - '!rs-mg/*'
     tags:
       - 'v*'
   workflow_dispatch:

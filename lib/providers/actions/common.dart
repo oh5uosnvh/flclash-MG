@@ -301,6 +301,7 @@ class CommonAction extends _$CommonAction {
   }
 
   Future<void> installUpdate() async {
+    if (mgBuild) return;
     final download = ref.read(updateDownloadStateProvider);
     if (download is! UpdateReady) return;
     if (system.isAndroid) {

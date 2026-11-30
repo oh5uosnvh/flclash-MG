@@ -23,7 +23,29 @@ use windows_service::{
     service_manager::{ServiceManager, ServiceManagerAccess},
 };
 
-const SERVICE_NAME: &str = "FlClashRsHelperService";
+#[cfg(not(flclash_mg))]
+pub(super) const SERVICE_NAME: &str = "FlClashRsHelperService";
+#[cfg(flclash_mg)]
+pub(super) const SERVICE_NAME: &str = "FlClashMgHelperService";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn port_key_is_scoped_to_the_service() {
+        let expected = if cfg!(flclash_mg) {
+            "FlClashMgHelperService"
+        } else {
+            "FlClashRsHelperService"
+        };
+        assert_eq!(SERVICE_NAME, expected);
+        assert_eq!(
+            crate::service::peer::port_key(),
+            format!(r"SYSTEM\CurrentControlSet\Services\{expected}\Runtime"),
+        );
+    }
+}
 const SERVICE_TYPE: ServiceType = ServiceType::OWN_PROCESS;
 const SERVICE_OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
 const SERVICE_POLL_INTERVAL: Duration = Duration::from_millis(100);

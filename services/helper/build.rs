@@ -5,4 +5,9 @@ fn main() {
     println!("cargo:rustc-env=CORE_NAME={}", core_name);
     println!("cargo:rerun-if-env-changed=CORE_SHA256");
     println!("cargo:rerun-if-env-changed=CORE_NAME");
+    println!("cargo:rerun-if-env-changed=FLCLASH_MG");
+    println!("cargo:rustc-check-cfg=cfg(flclash_mg)");
+    if std::env::var("FLCLASH_MG").as_deref() == Ok("1") {
+        println!("cargo:rustc-cfg=flclash_mg");
+    }
 }

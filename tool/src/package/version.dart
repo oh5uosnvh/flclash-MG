@@ -39,14 +39,37 @@ String pubspecDescriptionOf(String root) {
 
 typedef ResolvedVersion = ({String version, String commit, String? tag});
 
-/// A tagged commit releases as its tag; any other build is a nightly of the
-/// pubspec version, dated by its commit so a rebuild keeps the same name.
-Future<ResolvedVersion> resolveVersion(String root, {String? tag}) async {
+String mgBuildNumber(String? value) {
+  final number = int.tryParse(value ?? '');
+  if (number == null || number < 1 || number > 65535 || '$number' != value) {
+    throw const PackageError('MG needs a --build-number between 1 and 65535');
+  }
+  return '$number';
+}
+
+Future<ResolvedVersion> resolveVersion(
+  String root, {
+  String? tag,
+  String? mgNumber,
+}) async {
   final commit = await capture('git', [
     'rev-parse',
     'HEAD',
   ], workingDirectory: root);
   final line = detectReleaseLine(root);
+  if (mgNumber != null) {
+    if (line != ReleaseLine.rs || tag != null) {
+      throw const PackageError(
+        'MG packages require Concord and no release tag',
+      );
+    }
+    final base = pubspecVersionOf(root).split('+').first;
+    return (
+      version: '$base-rs.mg.$mgNumber.${commit.substring(0, 8)}',
+      commit: commit,
+      tag: null,
+    );
+  }
   tag ??= _tagFromEnvironment() ?? await _tagAtHead(root);
   if (tag != null) {
     final version = releaseVersionOfTag(tag);

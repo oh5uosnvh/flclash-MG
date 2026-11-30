@@ -398,6 +398,9 @@ const _proxyTypes = [
   'ssr',
   'vmess',
   'vless',
+  'ninja',
+  'x365',
+  'xhttp',
   'trojan',
   'anytls',
   'hysteria2',
@@ -716,6 +719,13 @@ const _tlsLayerOpts = {
   'fingerprint': _str,
 };
 
+const _ninjaMethod = YamlSchema.scalar([
+  'aes-128-gcm',
+  'aes-192-gcm',
+  'aes-256-gcm',
+  'chacha20-ietf-poly1305',
+]);
+
 const _proxyVariants = <String, Map<String, YamlSchema>>{
   'ss': {
     ..._server,
@@ -809,11 +819,62 @@ const _proxyVariants = <String, Map<String, YamlSchema>>{
     ..._reality,
     ..._vlessTransport,
   },
+  'x365': {
+    ..._server,
+    'uuid': _str,
+    'udp': _bool,
+    ..._tcpDial,
+    ..._optionalTls,
+    ..._tlsLayers,
+    ..._reality,
+    ..._vlessTransport,
+  },
+  'xhttp': {
+    ..._server,
+    ..._tcpDial,
+    'gateway': _str,
+    'gateway-server': _str,
+    'gateway-port': _str,
+    'cipher': YamlSchema.scalar(['aes-128-ctr']),
+    'password': _str,
+    'sess': _str,
+    'auth': _str,
+    'fake-net-tcp': _str,
+    'fake-net': YamlSchema.map({'tcp': _str}),
+    'udp': _bool,
+    'udp-over-tcp': _bool,
+    'udp-over-tcp-version': YamlSchema.scalar(['1', '2']),
+  },
+  'ninja': {
+    ..._server,
+    ..._tcpDial,
+    'method': _ninjaMethod,
+    'password': _str,
+    'node_password': _str,
+    'network': YamlSchema.scalar(['tcp', 'ws']),
+    'tls': _bool,
+    'servername': _str,
+    'skip-cert-verify': _bool,
+    'client-fingerprint': _clientFingerprint,
+    'ws-opts': YamlSchema.map({
+      'path': _str,
+      'headers': YamlSchema.map({'Host': _str}),
+    }),
+    'pass': _bool,
+    'pass-opts': YamlSchema.map({
+      'method': _ninjaMethod,
+      'password': _str,
+      'padding_mode': YamlSchema.scalar(['min', 'random', 'min+random']),
+      'padding_min': _str,
+      'padding_random_max': _str,
+    }),
+  },
   'trojan': {
     ..._server,
     'udp': _bool,
     ..._tcpDial,
     'password': _str,
+    'mpw': _str,
     'ss-opts': YamlSchema.map({
       'enabled': _bool,
       'method': YamlSchema.scalar(_aeadCiphers),

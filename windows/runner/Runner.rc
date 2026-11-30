@@ -90,12 +90,19 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.follow" "\0"
+#ifdef FLCLASH_MG
+            VALUE "FileDescription", "FlClash MG" "\0"
+            VALUE "InternalName", "FlClash-MG" "\0"
+            VALUE "OriginalFilename", "FlClash-MG.exe" "\0"
+            VALUE "ProductName", "clash.rs.mg" "\0"
+#else
             VALUE "FileDescription", "FlClash RS" "\0"
-            VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "FlClash-RS" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2025 com.follow. All rights reserved." "\0"
             VALUE "OriginalFilename", "FlClash-RS.exe" "\0"
             VALUE "ProductName", "clash.rs" "\0"
+#endif
+            VALUE "FileVersion", VERSION_AS_STRING "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2025 com.follow. All rights reserved." "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

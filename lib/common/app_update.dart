@@ -54,7 +54,8 @@ Future<String> get macosInstallFailurePath async {
   return join(await appPath.updateDirPath, 'install-failed');
 }
 
-SelfUpdateAsset? get selfUpdateAsset => resolveSelfUpdateAsset();
+SelfUpdateAsset? get selfUpdateAsset =>
+    mgBuild ? null : resolveSelfUpdateAsset();
 
 @visibleForTesting
 Future<bool> Function(Uri uri) launchReleasePage = launchUrl;

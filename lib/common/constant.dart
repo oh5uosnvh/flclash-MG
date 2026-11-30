@@ -13,12 +13,16 @@ const appName = 'FlClash';
 
 /// What the system shows for the installed package, as the packaging files
 /// name it.
-const packageDisplayName = rsSideBySide ? 'FlClash RS' : appName;
+const packageDisplayName = mgBuild
+    ? 'FlClash MG'
+    : (rsSideBySide ? 'FlClash RS' : appName);
 
 /// Keeps registrations and backups apart from a FlClash install beside it:
 /// the autostart entry, whose Windows Run value the installer reads under
 /// [packageDisplayName] (value names ignore case), and the WebDAV backup root.
-const sideBySideName = rsSideBySide ? 'FlClash rs' : appName;
+const sideBySideName = mgBuild
+    ? 'FlClash MG'
+    : (rsSideBySide ? 'FlClash rs' : appName);
 const _appSlug = rsSideBySide ? 'flclash-rs' : 'flclash';
 
 /// The status card's glow while su is granted stays off until the card shows
@@ -29,9 +33,9 @@ const suAccessGlowShown = false;
 /// the Helper accepts a Core socket only under a directory of this name.
 const productName = 'FlClash';
 const appHelperService = 'FlClashHelperService';
-const helperServiceName = rsSideBySide
-    ? 'FlClashRsHelperService'
-    : 'FlClashHelperService';
+const helperServiceName = mgBuild
+    ? 'FlClashMgHelperService'
+    : (rsSideBySide ? 'FlClashRsHelperService' : 'FlClashHelperService');
 const coreManifestName = 'manifest.json';
 const browserUa =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
@@ -53,6 +57,7 @@ const minTextScale = 0.8;
 const watchExecution = false;
 
 const safeModeBuild = bool.fromEnvironment('SAFE_MODE');
+const mgBuild = bool.fromEnvironment('MG_BUILD');
 
 /// Gates what only the Concord core of the rs line can serve, such as MITM.
 /// The rs line strips each check with `tool/strip_rs_feature.dart` instead of

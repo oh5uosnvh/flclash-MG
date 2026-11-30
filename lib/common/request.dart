@@ -111,6 +111,7 @@ class Request {
 
   /// Null when this build is current; throws when GitHub cannot be asked.
   Future<Map<String, dynamic>?> checkForUpdate(UpdateChannel channel) async {
+    if (mgBuild) return null;
     final release = await newestRelease(channel);
     final remote = ReleaseVersion.tryParse(release['tag_name'] as String);
     final installed = installedReleaseVersion(globalState.packageInfo.version);
@@ -229,6 +230,7 @@ class Request {
     ProgressCallback? onReceiveProgress,
     CancelToken? cancelToken,
   }) async {
+    if (mgBuild) throw StateError('In-app updates are disabled for MG builds');
     final checksums = updateChecksumsName(tag);
     final sums = await _releaseFile(
       checksums,

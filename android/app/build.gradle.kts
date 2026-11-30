@@ -13,14 +13,20 @@ val localProperties = Properties().apply {
     }
 }
 
-val releaseStoreFile = file("keystore.jks")
-val releaseStorePassword = localProperties.getProperty("storePassword")
-val releaseKeyAlias = localProperties.getProperty("keyAlias")
-val releaseKeyPassword = localProperties.getProperty("keyPassword")
-val hasReleaseSigning = releaseStoreFile.exists() &&
+val mgBuild = providers.environmentVariable("FLCLASH_MG").orNull == "1"
+val mgStorePath = providers.environmentVariable("MG_ANDROID_KEYSTORE_PATH").orNull
+val releaseStoreFile = if (mgBuild && mgStorePath != null) file(mgStorePath) else file("keystore.jks")
+fun signingProperty(property: String, environment: String): String? =
+    if (mgBuild) providers.environmentVariable(environment).orNull else localProperties.getProperty(property)
+
+val releaseStorePassword = signingProperty("storePassword", "MG_ANDROID_STORE_PASSWORD")
+val releaseKeyAlias = signingProperty("keyAlias", "MG_ANDROID_KEY_ALIAS")
+val releaseKeyPassword = signingProperty("keyPassword", "MG_ANDROID_KEY_PASSWORD")
+val hasReleaseSigning = (!mgBuild || mgStorePath != null) && releaseStoreFile.exists() &&
     releaseStorePassword != null &&
     releaseKeyAlias != null &&
     releaseKeyPassword != null
+check(!mgBuild || mgStorePath == null || hasReleaseSigning) { "Incomplete MG signing configuration" }
 
 android {
     namespace = "com.follow.clash"
@@ -33,7 +39,8 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.follow.clash.rs"
+        applicationId = if (mgBuild) "com.follow.clash.rs.mg" else "com.follow.clash.rs"
+        if (mgBuild) resValue("string", "app_name", "FlClash MG")
         minSdk = flutter.minSdkVersion
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = flutter.versionCode
@@ -54,6 +61,7 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            if (mgBuild) keepDebugSymbols += setOf("**/libconcord.so", "**/libcore_jni.so")
         }
     }
 

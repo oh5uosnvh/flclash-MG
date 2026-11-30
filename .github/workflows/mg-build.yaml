@@ -1,0 +1,162 @@
+name: MG private builds
+
+on:
+  push:
+    branches:
+      - 'rs-mg/*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: '3.50.1'
+  ANDROID_NDK_VERSION: '28.2.13676358'
+  ANDROID_BUILD_TOOLS: '37.0.0'
+  CA_BUNDLE: cacert-2026-09-25.pem
+  CA_BUNDLE_SHA256: a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  native:
+    if: github.repository == 'oh5uosnvh/flclash-MG' && github.event.repository.private
+    name: Concord protocol and profile tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      patched_tree: ${{ steps.core.outputs.patched_tree }}
+      patch_sha: ${{ steps.core.outputs.patch_sha }}
+      fixture_sha: ${{ steps.core.outputs.fixture_sha }}
+    steps:
+      - name: Checkout private app
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Apply and fingerprint Concord patch
+        id: core
+        run: bash .github/scripts/prepare-mg-core.sh
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev cmake ninja-build
+      - name: Test the patched config and proxy crates
+        working-directory: concord
+        env:
+          CONCORD_REQUIRE_APP_TREE: '1'
+        run: |
+          cargo test --locked -p concord-config
+          cargo test --locked -p concord-proxy --lib
+      - name: Load the app fixture and construct every outbound without dialing
+        working-directory: concord
+        env:
+          CONCORD_MG_FIXTURE: ${{ github.workspace }}/test/fixtures/mg/profile.yaml
+        run: |
+          test=crates/proxy/tests/mg_app_fixture.rs
+          test ! -e "$test"
+          cp ../test/fixtures/mg/profile_gate.rs "$test"
+          trap 'rm -f "$test"' EXIT
+          cargo test --locked -p concord-proxy --test mg_app_fixture
+
+  package:
+    name: Package ${{ matrix.target }}
+    needs: native
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: android-arm64-v8a
+            runner: ubuntu-24.04
+          - target: windows-x64
+            runner: windows-2022
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout private app
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Enable Git long paths
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+      - name: Apply the same patch tested by the gate
+        id: core
+        env:
+          TESTED_TREE: ${{ needs.native.outputs.patched_tree }}
+          TESTED_PATCH: ${{ needs.native.outputs.patch_sha }}
+          TESTED_FIXTURE: ${{ needs.native.outputs.fixture_sha }}
+        run: |
+          bash .github/scripts/prepare-mg-core.sh
+          test "$(git -C concord write-tree)" = "$TESTED_TREE"
+          printf '%s  %s\n' "$TESTED_PATCH" patches/concord-mg.patch | sha256sum --check -
+          printf '%s  %s\n' "$TESTED_FIXTURE" test/fixtures/mg/profile.yaml | sha256sum --check -
+      - name: Setup Flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Setup JDK
+        if: runner.os == 'Linux'
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android toolchains
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev cmake ninja-build
+          sdkmanager --install 'platforms;android-37.0' \
+            "build-tools;$ANDROID_BUILD_TOOLS" "ndk;$ANDROID_NDK_VERSION"
+          test -s "$ANDROID_HOME/platforms/android-37.0/android.jar"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+      - name: Install Windows native build dependencies
+        if: runner.os == 'Windows'
+        run: |
+          choco install nasm --no-progress -y
+          printf '%s\n' 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+          printf '%s\n' 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+      - name: Test the MG Windows Helper registration contract
+        if: runner.os == 'Windows'
+        working-directory: services/helper
+        env:
+          FLCLASH_MG: '1'
+        run: cargo test --locked --features windows-service port_key_is_scoped_to_the_service
+      - name: Resolve locked Dart dependencies and check build plans
+        run: |
+          flutter pub get --enforce-lockfile
+          dart tool/package.dart android --mg --arch arm64 --targets apk --build-number "$GITHUB_RUN_NUMBER" --dry-run
+          dart tool/package.dart windows --mg --arch amd64 --targets zip --build-number "$GITHUB_RUN_NUMBER" --dry-run
+      - name: Build and verify Android APK
+        if: runner.os == 'Linux'
+        env:
+          MG_ANDROID_KEYSTORE_BASE64: ${{ secrets.KEYSTORE }}
+          MG_ANDROID_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          MG_ANDROID_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          MG_ANDROID_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          MG_CONCORD_PIN: ${{ steps.core.outputs.concord_pin }}
+          MG_PRISM_PIN: ${{ steps.core.outputs.prism_pin }}
+          MG_TESTED_TREE: ${{ needs.native.outputs.patched_tree }}
+        run: bash .github/scripts/package-mg-android.sh
+      - name: Build and verify Windows portable ZIP
+        if: runner.os == 'Windows'
+        env:
+          MG_CONCORD_PIN: ${{ steps.core.outputs.concord_pin }}
+          MG_PRISM_PIN: ${{ steps.core.outputs.prism_pin }}
+          MG_TESTED_TREE: ${{ needs.native.outputs.patched_tree }}
+        run: |
+          dart tool/package.dart windows --mg --arch amd64 --targets zip --build-number "$GITHUB_RUN_NUMBER"
+          python .github/scripts/verify-mg-package.py windows-x64
+      - name: Upload validated private artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: FlClash-MG-${{ matrix.target }}-${{ github.run_number }}-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

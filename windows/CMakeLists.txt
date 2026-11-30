@@ -5,6 +5,12 @@ project(FlClash LANGUAGES CXX)
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
 set(BINARY_NAME "FlClash-RS")
+if("$ENV{FLCLASH_MG}" STREQUAL "1")
+  set(BINARY_NAME "FlClash-MG")
+  set(FLCLASH_MG ON)
+else()
+  set(FLCLASH_MG OFF)
+endif()
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
