@@ -161,6 +161,20 @@ def verify_windows(archive, base, build):
             'profile_check': 'concord -t', 'profile_warnings': warnings}
 
 
+def verify_archive(archive, *, android):
+    names = [m.filename.rstrip('/') for m in archive.infolist()]
+    require(len(set(names)) == len(names), 'duplicate package entries')
+    # APK resource names are case-sensitive. A Windows ZIP is extracted onto disk.
+    if not android:
+        require(len({name.casefold() for name in names}) == len(names),
+                'case-insensitive collision in Windows package')
+    require(all(not name.startswith('/') and '\\' not in name and ':' not in name and
+                all(p not in ('', '.', '..') for p in name.split('/')) for name in names),
+            'unsafe path in package')
+    corrupt_member = archive.testzip()
+    require(corrupt_member is None, f'corrupt package member: {corrupt_member}')
+
+
 def main():
     target, *args = sys.argv[1:]
     base, build = version()
@@ -193,13 +207,7 @@ def main():
     }]}, 'packager manifest does not describe this artifact')
     require((DIST / sums).read_text(encoding='utf-8') == f'{verified_hash}  {filename}\n', 'incorrect SHA256SUMS')
     with zipfile.ZipFile(path) as archive:
-        names = [m.filename.rstrip('/') for m in archive.infolist()]
-        require(len({name.casefold() for name in names}) == len(names), 'duplicate package entries')
-        require(all(not name.startswith('/') and '\\' not in name and ':' not in name and
-                    all(p not in ('', '.', '..') for p in name.split('/')) for name in names),
-                'unsafe path in package')
-        corrupt_member = archive.testzip()
-        require(corrupt_member is None, f'corrupt package member: {corrupt_member}')
+        verify_archive(archive, android=android)
         if android:
             signing, cert = args
             report = verify_apk(archive, path, build, signing, cert)

@@ -35,6 +35,8 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Test package verification rules
+        run: python3 .github/scripts/test-verify-mg-package.py
       - name: Apply and fingerprint Concord patch
         id: core
         run: bash .github/scripts/prepare-mg-core.sh
