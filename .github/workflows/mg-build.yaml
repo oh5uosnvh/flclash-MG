@@ -48,6 +48,7 @@ jobs:
           CONCORD_REQUIRE_APP_TREE: '1'
         run: |
           cargo test --locked -p concord-config
+          cargo test --locked -p concord-transport --lib ws::ninja::tests
           cargo test --locked -p concord-proxy --lib
       - name: Load the app fixture and construct every outbound without dialing
         working-directory: concord

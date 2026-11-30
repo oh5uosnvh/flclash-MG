@@ -93,14 +93,20 @@ def verify_apk(archive, path, build, signing, expected_cert):
     require(pkg and pkg.groups() == (identity, str(build + 2000), base), 'wrong APK identity/version')
     require(re.search(r"^native-code: 'arm64-v8a'$", badging, re.M), 'AAPT ABI does not match')
     report = run(str(tools / 'apksigner'), 'verify', '--verbose', '--print-certs', str(path))
-    certs = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]{64})$', report, re.M)
-    require(len(certs) == 1 and re.search(r'^Verified using v[23](?:\.1)? scheme .*: true$', report, re.M),
+    signer = r'(?:Signer #\d+|V(?:2|3(?:\.\d+)?) Signer[^:\n]*):?'
+    certs = {digest.lower() for digest in re.findall(
+        rf'^{signer} certificate SHA-256 digest: ([a-fA-F0-9]{{64}})$', report, re.M)}
+    require(re.search(r'^Number of signers: 1$', report, re.M) and len(certs) == 1 and
+            re.search(r'^Verified using v[23](?:\.\d+)? scheme .*: true$', report, re.M),
             'expected one APK signer and a valid v2/v3 signature')
-    require(signing == 'release' and certs[0].lower() == expected_cert or
-            signing == 'debug' and re.search(r'^Signer #1 certificate DN: .*CN=Android Debug', report, re.M),
+    cert = next(iter(certs))
+    dns = re.findall(rf'^{signer} certificate DN: ([^\n]+)$', report, re.M)
+    require((signing == 'release' and cert == expected_cert) or
+            (signing == 'debug' and dns and all(
+                re.search(r'(?:^|,\s*)CN=Android Debug(?:,|$)', dn) for dn in dns)),
             'APK signer differs from the selected signing mode')
     return {'application_id': identity, 'version_name': base, 'version_code': build + 2000,
-            'signature': signing, 'certificate_sha256': certs[0].lower(), 'native': native_hashes}
+            'signature': signing, 'certificate_sha256': cert, 'native': native_hashes}
 
 
 def verify_windows(archive, base, build):
