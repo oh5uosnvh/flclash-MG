@@ -1,5 +1,5 @@
 diff --git a/.agents/reference-choices.md b/.agents/reference-choices.md
-index 98f9d2ff00bb2a946e7a23923ddc49526044d732..c8e422da5ae748cb3b1e365be32025bb65f0bf8a 100644
+index 98f9d2f..c8e422d 100644
 --- a/.agents/reference-choices.md
 +++ b/.agents/reference-choices.md
 @@ -37,6 +37,8 @@ commit. xtask's
@@ -29,7 +29,7 @@ index 98f9d2ff00bb2a946e7a23923ddc49526044d732..c8e422da5ae748cb3b1e365be32025bb
  | `proxy::mieru::meta::*` | mieru segment metadata format: protocol type codes 2-11 (`pkg/protocol/metadata.go:32-41`), metadata 32 bytes and max session-open payload 1024 (`metadata.go:99`, `:102`), XChaCha20-Poly1305 nonce 24 and tag 16 |
  | `proxy::mieru::padding::*` | mieru traffic padding shape: low-entropy chunk 8 bytes (`pkg/protocol/low_entropy.go:30`), recommended ASCII run 24 + 0..16 and target probability 0.325 (`pkg/protocol/padding.go:30-31`) |
 diff --git a/Cargo.lock b/Cargo.lock
-index 577402ae28866fd45a3469fc430274bf7116242a..de30705f535e7fbb55935640519dd12c2239b18b 100644
+index 577402a..de30705 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -1386,6 +1386,7 @@ dependencies = [
@@ -49,7 +49,7 @@ index 577402ae28866fd45a3469fc430274bf7116242a..de30705f535e7fbb55935640519dd12c
   "http",
   "indexmap",
 diff --git a/crates/common/src/outbound.rs b/crates/common/src/outbound.rs
-index 7867017ebb4da62a7a69d2c08c13c18610e334cc..b581b3ba486a518b5a9f5008dec682066d4e0994 100644
+index 7867017..b581b3b 100644
 --- a/crates/common/src/outbound.rs
 +++ b/crates/common/src/outbound.rs
 @@ -33,7 +33,10 @@ pub enum OutboundKind {
@@ -75,7 +75,7 @@ index 7867017ebb4da62a7a69d2c08c13c18610e334cc..b581b3ba486a518b5a9f5008dec68206
              OutboundKind::Hysteria2 => "Hysteria2",
              OutboundKind::WireGuard => "WireGuard",
 diff --git a/crates/config/src/proxy/mod.rs b/crates/config/src/proxy/mod.rs
-index aad7fdc2ffd972123815149388a665887090bcd8..e7fadd5a8477a1096dae8f8c3c8cb7dfaf8ed584 100644
+index aad7fdc..e7fadd5 100644
 --- a/crates/config/src/proxy/mod.rs
 +++ b/crates/config/src/proxy/mod.rs
 @@ -1,8 +1,10 @@
@@ -91,7 +91,7 @@ index aad7fdc2ffd972123815149388a665887090bcd8..e7fadd5a8477a1096dae8f8c3c8cb7df
  pub use warn::{deprecated_fingerprint, proxy_warnings, wireguard_dns};
 diff --git a/crates/config/src/proxy/ninja.rs b/crates/config/src/proxy/ninja.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..fd288c441699c3592ddfcba2f41283756cac465d
+index 0000000..fd288c4
 --- /dev/null
 +++ b/crates/config/src/proxy/ninja.rs
 @@ -0,0 +1,67 @@
@@ -163,7 +163,7 @@ index 0000000000000000000000000000000000000000..fd288c441699c3592ddfcba2f4128375
 +    }
 +}
 diff --git a/crates/config/src/proxy/parse.rs b/crates/config/src/proxy/parse.rs
-index 38ad9eb475fe52e2965104acd6cb0f20df4ef0fc..dd5502826e845af4b7dc7b4c8afb81d87a342a48 100644
+index 38ad9eb..cf22332b 100644
 --- a/crates/config/src/proxy/parse.rs
 +++ b/crates/config/src/proxy/parse.rs
 @@ -1,4 +1,5 @@
@@ -233,19 +233,31 @@ index 38ad9eb475fe52e2965104acd6cb0f20df4ef0fc..dd5502826e845af4b7dc7b4c8afb81d8
      let kind = match type_name {
          "direct" => ProxyKind::Direct(DirectOpts),
          "reject" => ProxyKind::Reject(RejectOpts),
-@@ -182,7 +198,10 @@ fn parse_typed(
+@@ -181,8 +197,22 @@ fn parse_typed(
+         "rematch" => ProxyKind::Rematch(super::rematch::parse(f)?),
          "ss" => ProxyKind::Ss(parse_ss(f, caps)?),
          "vmess" => ProxyKind::Vmess(Box::new(parse_vmess(f, caps)?)),
++        "vless"
++            if f.raw("uuid")
++                .and_then(Value::as_str)
++                .and_then(|uuid| mg_legacy::strip_marker(uuid, "#x365"))
++                .is_some() =>
++        {
++            if !caps.proxy_types.contains(&"x365") {
++                return quarantine("x365: this core does not implement the VLESS private variant");
++            }
++            ProxyKind::X365(Box::new(mg_legacy::parse_x365(f, caps, true)?))
++        }
          "vless" => ProxyKind::Vless(Box::new(parse_vless(f, caps)?)),
 -        "trojan" => ProxyKind::Trojan(Box::new(parse_trojan(f, caps)?)),
 +        "ninja" => ProxyKind::Ninja(Box::new(ninja::parse(f, caps)?)),
-+        "x365" => ProxyKind::X365(Box::new(mg_legacy::parse_x365(f, caps)?)),
++        "x365" => ProxyKind::X365(Box::new(mg_legacy::parse_x365(f, caps, false)?)),
 +        "xhttp" => ProxyKind::Blackstone(Box::new(mg_legacy::parse_blackstone(f, name)?)),
 +        "trojan" => ProxyKind::Trojan(Box::new(trojan::parse_trojan(f, caps, &mut smux)?)),
          "hysteria2" => ProxyKind::Hysteria2(Box::new(parse_hysteria2(f, caps)?)),
          "tuic" => ProxyKind::Tuic(Box::new(parse_tuic(f, caps)?)),
          "anytls" => ProxyKind::AnyTls(Box::new(parse_anytls(f, caps)?)),
-@@ -511,35 +530,6 @@ fn parse_vless(f: &mut Fields<'_>, caps: &Capabilities) -> R<VlessOpts> {
+@@ -511,35 +541,6 @@ fn parse_vless(f: &mut Fields<'_>, caps: &Capabilities) -> R<VlessOpts> {
      })
  }
  
@@ -283,16 +295,27 @@ index 38ad9eb475fe52e2965104acd6cb0f20df4ef0fc..dd5502826e845af4b7dc7b4c8afb81d8
      if port == 0 && ports.is_empty() {
 diff --git a/crates/config/src/proxy/parse/mg_legacy.rs b/crates/config/src/proxy/parse/mg_legacy.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..dac4cee398bc108d5f668bf76522d28c33d0b57d
+index 0000000..2ee99a4
 --- /dev/null
 +++ b/crates/config/src/proxy/parse/mg_legacy.rs
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,157 @@
 +use super::{Capabilities, Fields, R, quarantine, server_port, tls_opts, transport};
 +use crate::proxy::{BlackstoneOpts, X365Opts};
 +
-+pub(super) fn parse_x365(f: &mut Fields<'_>, caps: &Capabilities) -> R<X365Opts> {
++pub(super) fn strip_marker<'a>(value: &'a str, marker: &str) -> Option<&'a str> {
++    let split = value.len().checked_sub(marker.len())?;
++    let (prefix, suffix) = value.split_at_checked(split)?;
++    suffix.eq_ignore_ascii_case(marker).then_some(prefix)
++}
++
++pub(super) fn parse_x365(
++    f: &mut Fields<'_>,
++    caps: &Capabilities,
++    legacy_vless: bool,
++) -> R<X365Opts> {
 +    let (server, port) = server_port(f)?;
 +    let uuid = f.req_string("uuid")?;
++    let uuid = strip_marker(&uuid, "#x365").unwrap_or(&uuid).to_owned();
 +    let mut tls = tls_opts(f, "servername", caps)?;
 +    tls.enabled = f.boolean("tls")?;
 +    let network = f.string("network")?;
@@ -307,6 +330,7 @@ index 0000000000000000000000000000000000000000..dac4cee398bc108d5f668bf76522d28c
 +        server,
 +        port,
 +        uuid,
++        legacy_vless,
 +        tls,
 +        transport,
 +    })
@@ -434,7 +458,7 @@ index 0000000000000000000000000000000000000000..dac4cee398bc108d5f668bf76522d28c
 +}
 diff --git a/crates/config/src/proxy/parse/ninja.rs b/crates/config/src/proxy/parse/ninja.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3c196aabed1ba67f6d3f1e739f47616a9d3fa927
+index 0000000..3c196aa
 --- /dev/null
 +++ b/crates/config/src/proxy/parse/ninja.rs
 @@ -0,0 +1,140 @@
@@ -580,10 +604,10 @@ index 0000000000000000000000000000000000000000..3c196aabed1ba67f6d3f1e739f47616a
 +}
 diff --git a/crates/config/src/proxy/parse/trojan.rs b/crates/config/src/proxy/parse/trojan.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e707cdd6d4aca08830194e531b50cdf78b7b1f4b
+index 0000000..cf2e768
 --- /dev/null
 +++ b/crates/config/src/proxy/parse/trojan.rs
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,74 @@
 +use super::*;
 +
 +pub(super) fn parse_trojan(
@@ -594,14 +618,20 @@ index 0000000000000000000000000000000000000000..e707cdd6d4aca08830194e531b50cdf7
 +    let (server, port) = server_port(f)?;
 +    let password = f.req_string("password")?;
 +    let mpw = modifier(f)?;
++    let fastup = f
++        .raw("password")
++        .and_then(Value::as_str)
++        .and_then(|text| mg_legacy::strip_marker(text, "#fastup"));
++    let enabled = fastup.is_some();
++    let password = fastup.map_or(password, str::to_owned);
++    let mpw = if enabled { mpw } else { String::new() };
 +    let mut tls = tls_opts(f, "sni", caps)?;
 +    tls.enabled = true;
-+    if !mpw.is_empty() && tls.client_fingerprint.is_empty() {
++    if enabled && tls.client_fingerprint.is_empty() {
 +        tls.client_fingerprint = "chrome".to_string();
 +    }
-+    // The Go adapter checks the original string for the mux fallback, not the
-+    // weakly converted password modifier. An explicit map always wins.
-+    if smux.is_none() && matches!(f.raw("mpw"), Some(Value::String(text)) if !text.is_empty()) {
++    // Pre1 selects FastUP by the password marker. An explicit mux map wins.
++    if smux.is_none() && enabled {
 +        if !caps.smux {
 +            return quarantine("option 'smux' is not implemented yet");
 +        }
@@ -653,7 +683,7 @@ index 0000000000000000000000000000000000000000..e707cdd6d4aca08830194e531b50cdf7
 +    }
 +}
 diff --git a/crates/config/src/proxy/types.rs b/crates/config/src/proxy/types.rs
-index 58d723005fc45974f94a89359c18d6d07af92067..d3cad42dea0acfc9c5e4b2db071f68c39babe87a 100644
+index 58d7230..18c8e15 100644
 --- a/crates/config/src/proxy/types.rs
 +++ b/crates/config/src/proxy/types.rs
 @@ -1,5 +1,7 @@
@@ -664,7 +694,7 @@ index 58d723005fc45974f94a89359c18d6d07af92067..d3cad42dea0acfc9c5e4b2db071f68c3
  #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
  pub enum IpVersionPref {
      #[default]
-@@ -339,6 +341,26 @@ pub struct VlessOpts {
+@@ -339,6 +341,27 @@ pub struct VlessOpts {
      pub packet_encoding: String,
  }
  
@@ -673,6 +703,7 @@ index 58d723005fc45974f94a89359c18d6d07af92067..d3cad42dea0acfc9c5e4b2db071f68c3
 +    pub server: String,
 +    pub port: u16,
 +    pub uuid: String,
++    pub legacy_vless: bool,
 +    pub tls: TlsOpts,
 +    pub transport: Transport,
 +}
@@ -691,7 +722,7 @@ index 58d723005fc45974f94a89359c18d6d07af92067..d3cad42dea0acfc9c5e4b2db071f68c3
  #[derive(Clone, Debug, Default, PartialEq, Eq)]
  pub struct TrojanSsOpts {
      pub enabled: bool,
-@@ -351,6 +373,7 @@ pub struct TrojanOpts {
+@@ -351,6 +374,7 @@ pub struct TrojanOpts {
      pub server: String,
      pub port: u16,
      pub password: String,
@@ -699,7 +730,7 @@ index 58d723005fc45974f94a89359c18d6d07af92067..d3cad42dea0acfc9c5e4b2db071f68c3
      pub tls: TlsOpts,
      pub transport: Transport,
      pub ss: Option<TrojanSsOpts>,
-@@ -646,12 +669,15 @@ pub enum ProxyKind {
+@@ -646,12 +670,15 @@ pub enum ProxyKind {
      Ss(SsOpts),
      Vmess(Box<VmessOpts>),
      Vless(Box<VlessOpts>),
@@ -715,7 +746,7 @@ index 58d723005fc45974f94a89359c18d6d07af92067..d3cad42dea0acfc9c5e4b2db071f68c3
      Http(HttpProxyOpts),
      WireGuard(Box<WireGuardOpts>),
      Masque(Box<MasqueOpts>),
-@@ -673,12 +699,15 @@ impl ProxyKind {
+@@ -673,12 +700,15 @@ impl ProxyKind {
              ProxyKind::Ss(_) => "ss",
              ProxyKind::Vmess(_) => "vmess",
              ProxyKind::Vless(_) => "vless",
@@ -731,7 +762,7 @@ index 58d723005fc45974f94a89359c18d6d07af92067..d3cad42dea0acfc9c5e4b2db071f68c3
              ProxyKind::Http(_) => "http",
              ProxyKind::WireGuard(_) => "wireguard",
              ProxyKind::Masque(_) => "masque",
-@@ -703,12 +732,15 @@ impl ProxyKind {
+@@ -703,12 +733,15 @@ impl ProxyKind {
              ProxyKind::Ss(o) => Some((&o.server, o.port)),
              ProxyKind::Vmess(o) => Some((&o.server, o.port)),
              ProxyKind::Vless(o) => Some((&o.server, o.port)),
@@ -748,7 +779,7 @@ index 58d723005fc45974f94a89359c18d6d07af92067..d3cad42dea0acfc9c5e4b2db071f68c3
              ProxyKind::Hysteria(o) => Some((&o.server, o.port)),
              ProxyKind::Ssr(o) => Some((&o.server, o.port)),
 diff --git a/crates/config/src/proxy/warn.rs b/crates/config/src/proxy/warn.rs
-index 1a5e87d6a61ff3890eee36da6d5871460ac13a58..2f1986734b40111c8aa92778d07f9d61545a7e78 100644
+index 1a5e87d..2f19867 100644
 --- a/crates/config/src/proxy/warn.rs
 +++ b/crates/config/src/proxy/warn.rs
 @@ -38,6 +38,7 @@ fn tls_of(kind: &ProxyKind) -> Option<&TlsOpts> {
@@ -767,12 +798,62 @@ index 1a5e87d6a61ff3890eee36da6d5871460ac13a58..2f1986734b40111c8aa92778d07f9d61
          ProxyKind::Trojan(o) => Some(&o.transport),
          _ => None,
      }
+diff --git a/crates/config/src/share_link/decode.rs b/crates/config/src/share_link/decode.rs
+index fabeedf..b218b46 100644
+--- a/crates/config/src/share_link/decode.rs
++++ b/crates/config/src/share_link/decode.rs
+@@ -379,6 +379,7 @@ fn decode_line(
+                 "username": username,
+                 "password": password,
+                 "sni": link.get("sni"),
++                "client-fingerprint": link.get("fp"),
+                 "fingerprint": link.get("hpkp"),
+                 "skip-cert-verify": link.get("insecure") == "1",
+                 "udp": true,
+diff --git a/crates/config/src/share_link/encode.rs b/crates/config/src/share_link/encode.rs
+index f4c7129..bf1178e 100644
+--- a/crates/config/src/share_link/encode.rs
++++ b/crates/config/src/share_link/encode.rs
+@@ -503,6 +503,7 @@ fn socks(f: Fields<'_>, scheme: &str) -> String {
+ fn anytls(f: Fields<'_>) -> String {
+     let mut query = Query::new();
+     set_if(&mut query, "sni", f.str("sni"));
++    set_if(&mut query, "fp", f.str("client-fingerprint"));
+     if f.flag("skip-cert-verify") {
+         set(&mut query, "insecure", "1");
+     }
+diff --git a/crates/config/src/share_link/tests.rs b/crates/config/src/share_link/tests.rs
+index 7fa7f5a..5bb86fd 100644
+--- a/crates/config/src/share_link/tests.rs
++++ b/crates/config/src/share_link/tests.rs
+@@ -271,13 +271,18 @@ fn proxy_links_read_back() {
+         ],
+     );
+     check(
+-        json!({"name": "anytls", "type": "anytls", "server": "k.example", "port": 443, "password": "pw",
+-            "sni": "a.example", "skip-cert-verify": true}),
++        json!({"name": "anytls", "type": "anytls", "server": "k.example", "port": 443,
++            "password": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f#SL",
++            "sni": "a.example", "client-fingerprint": "firefox", "skip-cert-verify": true}),
+         "",
+         &[
+             ("name", "anytls"),
+-            ("password", "pw"),
++            (
++                "password",
++                "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f#SL",
++            ),
+             ("sni", "a.example"),
++            ("client-fingerprint", "firefox"),
+             ("skip-cert-verify", "true"),
+         ],
+     );
 diff --git a/crates/config/tests/fastup.rs b/crates/config/tests/fastup.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b279104f01ffb3296ef78f5044d84ac677986bfd
+index 0000000..89af006
 --- /dev/null
 +++ b/crates/config/tests/fastup.rs
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,107 @@
 +use concord_config::proxy::{ProxyDef, ProxyKind};
 +use concord_config::{Capabilities, ProxyParse, parse_proxy};
 +use serde_json::{Value, json};
@@ -805,9 +886,10 @@ index 0000000000000000000000000000000000000000..b279104f01ffb3296ef78f5044d84ac6
 +#[test]
 +fn fastup_defaults_to_h2mux_only_without_a_mapping() {
 +    for extra in [
-+        json!({"mpw": "fixture-mpw"}),
-+        json!({"mpw": "fixture-mpw", "smux": false}),
-+        json!({"mpw": "fixture-mpw", "smux": null}),
++        json!({"password": "fixture-password#fastup"}),
++        json!({"password": "fixture-password#fastup", "mpw": "fixture-mpw"}),
++        json!({"password": "fixture-password#FASTUP", "mpw": "fixture-mpw", "smux": false}),
++        json!({"password": "fixture-password#FastUp", "mpw": "fixture-mpw", "smux": null}),
 +    ] {
 +        let node = def(extra);
 +        assert_eq!(fingerprint(&node), "chrome");
@@ -817,12 +899,16 @@ index 0000000000000000000000000000000000000000..b279104f01ffb3296ef78f5044d84ac6
 +    }
 +
 +    for mux in [json!({}), json!({"enabled": false})] {
-+        let node = def(json!({"mpw": "fixture-mpw", "smux": mux, "client-fingerprint": "none"}));
++        let node = def(
++            json!({"password": "fixture-password#fastup", "mpw": "fixture-mpw",
++                              "smux": mux, "client-fingerprint": "none"}),
++        );
 +        assert_eq!(fingerprint(&node), "none");
 +        assert!(!node.smux.unwrap().enabled);
 +    }
 +    let node = def(
-+        json!({"mpw": "fixture-mpw", "client-fingerprint": "firefox",
++        json!({"password": "fixture-password#fastup", "mpw": "fixture-mpw",
++                         "client-fingerprint": "firefox",
 +                         "smux": {"enabled": true, "protocol": "yamux", "only-tcp": true}}),
 +    );
 +    assert_eq!(fingerprint(&node), "firefox");
@@ -832,20 +918,31 @@ index 0000000000000000000000000000000000000000..b279104f01ffb3296ef78f5044d84ac6
 +}
 +
 +#[test]
-+fn fastup_does_not_change_stock_trojan_or_auto_mux_a_nonstring_modifier() {
-+    for extra in [json!({}), json!({"mpw": ""}), json!({"mpw": null})] {
++fn fastup_requires_a_marker_even_with_an_mpw() {
++    for extra in [
++        json!({}),
++        json!({"mpw": ""}),
++        json!({"mpw": null}),
++        json!({"mpw": "fixture-mpw"}),
++    ] {
 +        let node = def(extra);
 +        assert_eq!(fingerprint(&node), "");
 +        assert!(node.smux.is_none());
++        let ProxyKind::Trojan(trojan) = node.kind else {
++            panic!("expected Trojan");
++        };
++        assert_eq!(trojan.password, "fixture-password");
++        assert!(trojan.mpw.is_empty());
 +    }
 +    for (value, expected) in [(json!(42), "42"), (json!(0.0625), "6.25E-02")] {
-+        let node = def(json!({"mpw": value, "client-fingerprint": ""}));
-+        assert!(node.smux.is_none());
++        let node = def(json!({"password": "fixture-password#fastup", "mpw": value}));
++        assert_eq!(node.smux.as_ref().unwrap().protocol, "h2mux");
 +        assert_eq!(fingerprint(&node), "chrome");
 +        let ProxyKind::Trojan(trojan) = node.kind else {
 +            panic!("expected Trojan");
 +        };
 +        assert_eq!(trojan.mpw, expected);
++        assert_eq!(trojan.password, "fixture-password");
 +    }
 +}
 +
@@ -853,12 +950,12 @@ index 0000000000000000000000000000000000000000..b279104f01ffb3296ef78f5044d84ac6
 +fn unsupported_fastup_mux_is_quarantined_instead_of_falling_back_to_bare_trojan() {
 +    let caps = Capabilities::tier0();
 +    assert!(matches!(
-+        profile(json!({"mpw": "fixture-mpw"}), &caps),
++        profile(json!({"password": "fixture-password#fastup"}), &caps),
 +        ProxyParse::Quarantined { reason, .. } if reason.contains("smux")
 +    ));
 +    assert!(matches!(
 +        profile(
-+            json!({"mpw": "fixture-mpw", "smux": {"enabled": false}}),
++            json!({"password": "fixture-password#fastup", "smux": {"enabled": false}}),
 +            &caps
 +        ),
 +        ProxyParse::Ok(_)
@@ -866,7 +963,7 @@ index 0000000000000000000000000000000000000000..b279104f01ffb3296ef78f5044d84ac6
 +}
 diff --git a/crates/config/tests/ninja.rs b/crates/config/tests/ninja.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d542db0e6461479a3484340278dcb02da38d096b
+index 0000000..d542db0
 --- /dev/null
 +++ b/crates/config/tests/ninja.rs
 @@ -0,0 +1,134 @@
@@ -1004,8 +1101,400 @@ index 0000000000000000000000000000000000000000..d542db0e6461479a3484340278dcb02d
 +        ProxyParse::Quarantined { .. }
 +    ));
 +}
+diff --git a/crates/config/tests/x365_legacy.rs b/crates/config/tests/x365_legacy.rs
+new file mode 100644
+index 0000000..fe82972
+--- /dev/null
++++ b/crates/config/tests/x365_legacy.rs
+@@ -0,0 +1,44 @@
++use concord_config::proxy::{ProxyKind, Transport};
++use concord_config::{Capabilities, ProxyParse, parse_proxy};
++use serde_json::json;
++
++const UUID: &str = "01234567-89ab-4cde-8123-456789abcdef";
++
++fn example(kind: &str, uuid: &str, caps: &Capabilities) -> ProxyParse {
++    let proxy = json!({
++        "name": "example", "type": kind, "server": "relay.example.test", "port": 443,
++        "uuid": uuid, "network": "xhttp", "tls": true,
++        "xhttp-opts": {"host": "edge.example.test", "path": "/fixture", "mode": "stream-one"},
++    });
++    parse_proxy(proxy.as_object().unwrap(), caps).unwrap()
++}
++
++#[test]
++fn pre1_vless_marker_keeps_xhttp_and_selects_the_private_outbound() {
++    let caps = Capabilities::full();
++    let marked = format!("{UUID}#X365");
++    for (kind, uuid, legacy) in [("vless", marked.as_str(), true), ("x365", UUID, false)] {
++        let ProxyParse::Ok(def) = example(kind, uuid, &caps) else {
++            panic!("x365 is supported");
++        };
++        let ProxyKind::X365(opts) = def.kind else {
++            panic!("expected x365");
++        };
++        assert_eq!(opts.uuid, UUID);
++        assert_eq!(opts.legacy_vless, legacy);
++        assert!(matches!(opts.transport, Transport::Xhttp(_)));
++    }
++    let ProxyParse::Ok(def) = example("vless", UUID, &caps) else {
++        panic!("VLESS is supported");
++    };
++    assert!(
++        matches!(def.kind, ProxyKind::Vless(opts) if matches!(opts.transport, Transport::Xhttp(_)))
++    );
++
++    let mut limited = caps;
++    limited.proxy_types.retain(|kind| *kind != "x365");
++    assert!(matches!(
++        example("vless", &marked, &limited),
++        ProxyParse::Quarantined { reason, .. } if reason.contains("x365")
++    ));
++}
+diff --git a/crates/group/src/tests/delays.rs b/crates/group/src/tests/delays.rs
+index a028205..eb575c7 100644
+--- a/crates/group/src/tests/delays.rs
++++ b/crates/group/src/tests/delays.rs
+@@ -56,6 +56,96 @@ async fn a_timeout_is_minus_one_and_a_failure_minus_two() {
+     assert!(!rig.out.node("b").unwrap().health().alive_for(TEST_URL));
+ }
+ 
++struct ProbeResolver;
++
++#[async_trait]
++impl HostResolver for ProbeResolver {
++    async fn lookup(
++        &self,
++        host: &str,
++        _version: IpVersion,
++        initiator: Initiator,
++    ) -> io::Result<LookupIps> {
++        assert_eq!(host, "proxy-private.test");
++        assert!(matches!(initiator, Initiator::Proxy));
++        std::future::pending().await
++    }
++}
++
++#[derive(Clone, Default)]
++struct ProbeLogs(Arc<Mutex<Vec<HashMap<String, String>>>>);
++
++impl tracing::Subscriber for ProbeLogs {
++    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
++        metadata.target() == "concord_group::urltest"
++    }
++
++    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::Id {
++        tracing::Id::from_u64(1)
++    }
++
++    fn record(&self, _: &tracing::Id, _: &tracing::span::Record<'_>) {}
++    fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
++    fn enter(&self, _: &tracing::Id) {}
++    fn exit(&self, _: &tracing::Id) {}
++
++    fn event(&self, event: &tracing::Event<'_>) {
++        struct Fields(HashMap<String, String>);
++        impl tracing::field::Visit for Fields {
++            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
++                self.0.insert(field.name().into(), format!("{value:?}"));
++            }
++        }
++        let mut fields = Fields(HashMap::new());
++        event.record(&mut fields);
++        lock(&self.0).push(fields.0);
++    }
++}
++
++#[tokio::test(start_paused = true)]
++async fn a_proxy_dns_timeout_logs_the_stage_and_leaf_kind_without_probe_details() {
++    let profile = profile(
++        "proxies:
++  - {name: proxy-private.test, type: http, server: proxy-private.test, port: 8080, username: proxy-user, password: proxy-secret}
++proxy-groups:
++  - {name: group-private.test, type: select, proxies: [proxy-private.test]}",
++    );
++    let factory = crate::ProxyFactory::new(
++        concord_proxy::BuildCtx::new(TrustStore::new(b"", Vec::new())),
++        Capabilities::full(),
++    );
++    let rig = Rig::try_with_dial(
++        &profile,
++        Arc::new(SelectionStore::new()),
++        None,
++        Default::default(),
++        Some(Arc::new(factory)),
++        Arc::new(ProbeResolver),
++    )
++    .unwrap();
++    let logs = ProbeLogs::default();
++    let _guard = tracing::subscriber::set_default(logs.clone());
++    let url = "https://probe-user:probe-secret@target-private.test/private?token=probe-token";
++    let result = rig
++        .out
++        .test_delay("group-private.test", url, Duration::from_secs(1))
++        .await;
++    assert_eq!((result.value, result.url.as_str()), (-1, url));
++    assert_eq!(
++        rig.events.delays(),
++        [("group-private.test".into(), url.into(), -1)]
++    );
++    assert_eq!(
++        lock(&logs.0).as_slice(),
++        [HashMap::from([
++            ("message".into(), "delay test failed".into()),
++            ("stage".into(), "Dns".into()),
++            ("leaf_kind".into(), "\"Http\"".into()),
++            ("timed_out".into(), "true".into()),
++        ])]
++    );
++}
++
+ #[tokio::test(start_paused = true)]
+ async fn an_unknown_node_fails_at_once_with_no_event() {
+     let rig = Rig::new(CONFIG);
+diff --git a/crates/group/src/tests/mod.rs b/crates/group/src/tests/mod.rs
+index dcbd380..58431fe 100644
+--- a/crates/group/src/tests/mod.rs
++++ b/crates/group/src/tests/mod.rs
+@@ -393,6 +393,17 @@ impl Rig {
+         store: Arc<SelectionStore>,
+         keep: Option<&Rig>,
+         tasks: concord_common::Tasks,
++    ) -> Result<Rig, crate::GroupError> {
++        Self::try_with_dial(profile, store, keep, tasks, None, Arc::new(NoResolver))
++    }
++
++    fn try_with_dial(
++        profile: &Profile,
++        store: Arc<SelectionStore>,
++        keep: Option<&Rig>,
++        tasks: concord_common::Tasks,
++        factory: Option<Arc<dyn NodeFactory>>,
++        resolver: Arc<dyn HostResolver>,
+     ) -> Result<Rig, crate::GroupError> {
+         let dir = tempfile::tempdir().unwrap();
+         let home = Arc::new(HomeDir::new(dir.path()));
+@@ -406,7 +417,7 @@ impl Rig {
+             selections: store.clone(),
+             env: Arc::new(move |nodes| DialEnv {
+                 sockets: Arc::new(NoSockets),
+-                resolver: Arc::new(NoResolver),
++                resolver: resolver.clone(),
+                 nodes,
+                 events: env_events.clone(),
+                 sock_opts: SockOpts::default(),
+@@ -419,7 +430,7 @@ impl Rig {
+             options: defaults.clone(),
+             home: home.clone(),
+             trust: TrustStore::new(b"", Vec::new()),
+-            factory: Arc::new(FakeFactory { book: book.clone() }),
++            factory: factory.unwrap_or_else(|| Arc::new(FakeFactory { book: book.clone() })),
+             tasks,
+         };
+         let out = Outbounds::build(&mut profile.clone(), deps)?;
+diff --git a/crates/group/src/urltest.rs b/crates/group/src/urltest.rs
+index 77f4eeb..f5568a0 100644
+--- a/crates/group/src/urltest.rs
++++ b/crates/group/src/urltest.rs
+@@ -1,3 +1,4 @@
++use std::io;
+ use std::sync::atomic::Ordering;
+ use std::sync::{Arc, Mutex, PoisonError};
+ use std::time::Duration;
+@@ -5,7 +6,10 @@ use std::time::Duration;
+ use ::http::Method;
+ use bytes::Bytes;
+ use concord_common::sync::lock;
+-use concord_common::{CoreEvent, DelayResult, DialCx, Initiator, Network};
++use concord_common::{
++    ConnStep, ConnTiming, CoreError, CoreEvent, DelayResult, DialCx, Initiator, Network,
++    OutboundKind,
++};
+ use futures_util::stream::{self, StreamExt};
+ use tokio::time::Instant;
+ 
+@@ -25,6 +29,60 @@ fn head_headers() -> [(String, String); 1] {
+     [("user-agent".into(), "Go-http-client/1.1".into())]
+ }
+ 
++#[derive(Clone, Copy, Debug)]
++enum ProbeStage {
++    ParseUrl,
++    SelectRoute,
++    OutboundDial,
++    Dns,
++    ProxyTlsOrTransport,
++    ProxyHandshake,
++    TargetTls,
++    HttpConnect,
++    FirstHead,
++    SecondHead,
++    HttpStatus,
++}
++
++struct ProbeTrace {
++    stage: ProbeStage,
++    leaf_kind: Option<OutboundKind>,
++    timing: ConnTiming,
++    dial_timed_out: bool,
++}
++
++impl ProbeTrace {
++    fn dial_stage(&self, err: Option<&std::io::Error>) -> ProbeStage {
++        let marked = |step| self.timing.get(step).is_some();
++        if marked(ConnStep::Tls) {
++            ProbeStage::ProxyHandshake
++        } else if marked(ConnStep::Connected) {
++            // A TCP link may negotiate TLS, transport layers, or the proxy protocol next.
++            ProbeStage::ProxyTlsOrTransport
++        } else if (marked(ConnStep::DnsStart) && !marked(ConnStep::DnsEnd))
++            || matches!(err.and_then(CoreError::of), Some(CoreError::IpNotFound(_)))
++        {
++            ProbeStage::Dns
++        } else {
++            ProbeStage::OutboundDial
++        }
++    }
++
++    fn log_failure(&self, timed_out: bool) {
++        let stage = if matches!(self.stage, ProbeStage::OutboundDial) {
++            self.dial_stage(None)
++        } else {
++            self.stage
++        };
++        tracing::debug!(
++            stage = ?stage,
++            leaf_kind = self.leaf_kind.map_or("none", OutboundKind::wire_name),
++            timed_out,
++            "delay test failed"
++        );
++    }
++}
++
+ impl Outbounds {
+     pub(crate) async fn url_test_node(
+         &self,
+@@ -33,12 +91,25 @@ impl Outbounds {
+         expected: &StatusRanges,
+         timeout: Duration,
+     ) -> Outcome {
+-        let tested = tokio::time::timeout(timeout, self.probe(node, url, expected, timeout)).await;
+-        let timed_out = tested.is_err();
++        let mut trace = ProbeTrace {
++            stage: ProbeStage::ParseUrl,
++            leaf_kind: None,
++            timing: ConnTiming::start(),
++            dial_timed_out: false,
++        };
++        let tested = tokio::time::timeout(
++            timeout,
++            self.probe(node, url, expected, timeout, &mut trace),
++        )
++        .await;
++        let timed_out = tested.is_err() || trace.dial_timed_out;
+         let (delay, failed, satisfied) = match tested {
+             Ok(Ok((delay, satisfied))) => (delay, false, satisfied),
+             _ => (0, true, false),
+         };
++        if failed || !satisfied {
++            trace.log_failure(timed_out);
++        }
+         node.health()
+             .record(url, delay, failed, satisfied, &self.shared.health_epoch);
+         let outcome = Outcome::from_hook(delay, timed_out);
+@@ -58,10 +129,12 @@ impl Outbounds {
+         url: &str,
+         expected: &StatusRanges,
+         timeout: Duration,
+-    ) -> Result<(u16, bool), String> {
+-        let target = Target::parse(url).map_err(|err| err.to_string())?;
++        trace: &mut ProbeTrace,
++    ) -> Result<(u16, bool), ()> {
++        let target = Target::parse(url).map_err(|_| ())?;
+         let unified = self.shared.defaults.unified_delay();
+         let mut started = Instant::now();
++        trace.stage = ProbeStage::SelectRoute;
+         let dst = target.address();
+         let flow = dummy_flow(dst.clone(), Network::Tcp);
+         let (leaf, chain) = match self.walk(node.clone(), &flow, dst.domain(), Touch::Yes) {
+@@ -70,33 +143,50 @@ impl Outbounds {
+                 let chain = vec![leaf.info().name.clone()].into();
+                 (leaf, chain)
+             }
+-            Resolved::Pass | Resolved::PassRule => return Err("PASS cannot be tested".into()),
+-            Resolved::Rejected(reason) => return Err(reason.to_string()),
+-            Resolved::Unknown => return Err("proxy not found".into()),
++            Resolved::Pass | Resolved::PassRule | Resolved::Rejected(_) | Resolved::Unknown => {
++                return Err(());
++            }
+         };
+         let env = self.env();
+-        let cx = DialCx::new(&env, Initiator::Other, Some(started + timeout));
+         let kind = leaf.info().kind;
++        trace.leaf_kind = Some(kind);
++        trace.stage = ProbeStage::OutboundDial;
++        let cx = DialCx::new(&env, Initiator::Other, Some(started + timeout))
++            .with_trace(Some(&trace.timing));
+         let io = match leaf.connect(&cx, &dst).await {
+             Ok(io) => self.watch_first_write(&chain, kind, io),
+             Err(err) => {
++                trace.dial_timed_out = err.kind() == io::ErrorKind::TimedOut;
++                trace.stage = trace.dial_stage(Some(&err));
+                 self.note_dial_failed(&chain, kind, Network::Tcp, &err);
+-                return Err(err.to_string());
++                return Err(());
+             }
+         };
+         let settings = TlsSettings {
+             trust: self.shared.trust.clone(),
+             skip_cert_verify: false,
+         };
++        trace.stage = if target.tls {
++            ProbeStage::TargetTls
++        } else {
++            ProbeStage::HttpConnect
++        };
+         let mut connection = http::connect(io, &target, &settings, &self.shared.tasks)
+             .await
+-            .map_err(|err| err.to_string())?;
++            .map_err(|err| {
++                trace.stage = match err {
++                    http::HttpError::Tls(_) => ProbeStage::TargetTls,
++                    _ => ProbeStage::HttpConnect,
++                };
++            })?;
++        trace.stage = ProbeStage::FirstHead;
+         let first = connection
+             .send(Method::HEAD, &head_headers(), Bytes::new(), HEAD_LIMIT)
+             .await
+-            .map_err(|err| err.to_string())?;
++            .map_err(|_| ())?;
+         let mut status = first.status;
+         if unified {
++            trace.stage = ProbeStage::SecondHead;
+             let second = Instant::now();
+             match connection
+                 .send(Method::HEAD, &head_headers(), Bytes::new(), HEAD_LIMIT)
+@@ -106,15 +196,10 @@ impl Outbounds {
+                     status = response.status;
+                     started = second;
+                 }
+-                Err(err) if url.starts_with("http://") => {
+-                    tracing::warn!(
+-                        "{} failed to get the second response from {url}: {err}; HTTPS is more reliable for health checks",
+-                        node.name()
+-                    );
+-                }
+-                Err(_) => {}
++                Err(_) => trace.log_failure(false),
+             }
+         }
++        trace.stage = ProbeStage::HttpStatus;
+         let millis = started.elapsed().as_millis().min(u128::from(u16::MAX));
+         let delay = u16::try_from(millis).unwrap_or(u16::MAX).max(1);
+         Ok((delay, expected.accepts(status)))
 diff --git a/crates/proxy/Cargo.toml b/crates/proxy/Cargo.toml
-index 3bdedff273fe66ef2d5da55f1d2c55a0db85b740..48c2c6783cb1e116f3df7cf2472c9706fc29966a 100644
+index 3bdedff..48c2c67 100644
 --- a/crates/proxy/Cargo.toml
 +++ b/crates/proxy/Cargo.toml
 @@ -42,9 +42,11 @@ sha2 = { workspace = true }
@@ -1021,7 +1510,7 @@ index 3bdedff273fe66ef2d5da55f1d2c55a0db85b740..48c2c6783cb1e116f3df7cf2472c9706
  x25519-dalek = { workspace = true }
  chacha20poly1305 = { workspace = true }
 diff --git a/crates/proxy/src/anytls/mod.rs b/crates/proxy/src/anytls/mod.rs
-index 58c41da5ffcecd633d1c5e462ceb3dd1be2d7547..407ed3c350842054a0d71fcda848bb50e6f7e4bd 100644
+index 58c41da..407ed3c 100644
 --- a/crates/proxy/src/anytls/mod.rs
 +++ b/crates/proxy/src/anytls/mod.rs
 @@ -130,17 +130,28 @@ fn interval(seconds: u32) -> Duration {
@@ -1086,7 +1575,7 @@ index 58c41da5ffcecd633d1c5e462ceb3dd1be2d7547..407ed3c350842054a0d71fcda848bb50
 +    Ok(Arc::new(build_node(def, opts, ctx)?))
  }
 diff --git a/crates/proxy/src/anytls/tests.rs b/crates/proxy/src/anytls/tests.rs
-index 12867c035e3fee24a375815e69554b9ca9c0847a..af6c16ef080bc66f1722028546a24e8988abfde2 100644
+index 12867c0..af6c16e 100644
 --- a/crates/proxy/src/anytls/tests.rs
 +++ b/crates/proxy/src/anytls/tests.rs
 @@ -10,16 +10,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1264,7 +1753,7 @@ index 12867c035e3fee24a375815e69554b9ca9c0847a..af6c16ef080bc66f1722028546a24e89
 +}
 diff --git a/crates/proxy/src/blackstone.rs b/crates/proxy/src/blackstone.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e6acab92970ab58b491efb3fa950ed4fa6534bb8
+index 0000000..e6acab9
 --- /dev/null
 +++ b/crates/proxy/src/blackstone.rs
 @@ -0,0 +1,365 @@
@@ -1635,7 +2124,7 @@ index 0000000000000000000000000000000000000000..e6acab92970ab58b491efb3fa950ed4f
 +mod tests;
 diff --git a/crates/proxy/src/blackstone/tests.rs b/crates/proxy/src/blackstone/tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..a3a319b5b9c79aea555bdea5a1db75d6092215bc
+index 0000000..a3a319b
 --- /dev/null
 +++ b/crates/proxy/src/blackstone/tests.rs
 @@ -0,0 +1,110 @@
@@ -1750,7 +2239,7 @@ index 0000000000000000000000000000000000000000..a3a319b5b9c79aea555bdea5a1db75d6
 +    .unwrap();
 +}
 diff --git a/crates/proxy/src/build.rs b/crates/proxy/src/build.rs
-index 4b35bac40e598766ca0a1097dc18b58d8e5f1a7d..f5e7f64e0b1765ecd1e9dcdb9c4eb14e1cec664f 100644
+index 4b35bac..f5e7f64 100644
 --- a/crates/proxy/src/build.rs
 +++ b/crates/proxy/src/build.rs
 @@ -12,7 +12,10 @@ use crate::reject::Reject;
@@ -1777,7 +2266,7 @@ index 4b35bac40e598766ca0a1097dc18b58d8e5f1a7d..f5e7f64e0b1765ecd1e9dcdb9c4eb14e
          ProxyKind::Hysteria2(opts) => crate::hysteria2::build(def, opts, ctx),
          ProxyKind::Tuic(opts) => crate::tuic::build(def, opts, ctx),
 diff --git a/crates/proxy/src/capabilities.rs b/crates/proxy/src/capabilities.rs
-index f260d03e0bf5a6b43010596b2e068f57df1f64d4..dda8678a49a12b00b789c1b315e8063ac19da827 100644
+index f260d03..dda8678 100644
 --- a/crates/proxy/src/capabilities.rs
 +++ b/crates/proxy/src/capabilities.rs
 @@ -40,8 +40,10 @@ mod tests {
@@ -1793,7 +2282,7 @@ index f260d03e0bf5a6b43010596b2e068f57df1f64d4..dda8678a49a12b00b789c1b315e8063a
              "hysteria2" => json!({"password": "p"}),
              "tuic" => json!({"uuid": "b831381d-6324-4d53-ad4f-8cda48b30811", "password": "p"}),
 diff --git a/crates/proxy/src/lib.rs b/crates/proxy/src/lib.rs
-index 30e01685a0534eca242c21f5e5726212017274f6..17100e3f2a1fb8bf88f01fbe824ab2f37970e209 100644
+index 30e0168..17100e3 100644
 --- a/crates/proxy/src/lib.rs
 +++ b/crates/proxy/src/lib.rs
 @@ -2,6 +2,7 @@
@@ -1822,7 +2311,7 @@ index 30e01685a0534eca242c21f5e5726212017274f6..17100e3f2a1fb8bf88f01fbe824ab2f3
  mod testing;
 diff --git a/crates/proxy/src/ninja/core.rs b/crates/proxy/src/ninja/core.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..4ac2901c26e5756d7aafb0262257fb8132abad18
+index 0000000..4ac2901
 --- /dev/null
 +++ b/crates/proxy/src/ninja/core.rs
 @@ -0,0 +1,216 @@
@@ -2044,7 +2533,7 @@ index 0000000000000000000000000000000000000000..4ac2901c26e5756d7aafb0262257fb81
 +}
 diff --git a/crates/proxy/src/ninja/crypto.rs b/crates/proxy/src/ninja/crypto.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..610f65a7ad86ba4cf6617237d64df74d11273301
+index 0000000..610f65a
 --- /dev/null
 +++ b/crates/proxy/src/ninja/crypto.rs
 @@ -0,0 +1,221 @@
@@ -2271,7 +2760,7 @@ index 0000000000000000000000000000000000000000..610f65a7ad86ba4cf6617237d64df74d
 +}
 diff --git a/crates/proxy/src/ninja/mod.rs b/crates/proxy/src/ninja/mod.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..4dee3424e57902b590e7782609050639c8000f18
+index 0000000..4dee342
 --- /dev/null
 +++ b/crates/proxy/src/ninja/mod.rs
 @@ -0,0 +1,160 @@
@@ -2437,7 +2926,7 @@ index 0000000000000000000000000000000000000000..4dee3424e57902b590e7782609050639
 +mod tests;
 diff --git a/crates/proxy/src/ninja/pass.rs b/crates/proxy/src/ninja/pass.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..98a3d5c0cde4786789031557b1685587a3b7d983
+index 0000000..98a3d5c
 --- /dev/null
 +++ b/crates/proxy/src/ninja/pass.rs
 @@ -0,0 +1,160 @@
@@ -2603,7 +3092,7 @@ index 0000000000000000000000000000000000000000..98a3d5c0cde4786789031557b1685587
 +}
 diff --git a/crates/proxy/src/ninja/record.rs b/crates/proxy/src/ninja/record.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..5bcbb3dc765aa48917bc2cc31fba63ca1683da6e
+index 0000000..5bcbb3d
 --- /dev/null
 +++ b/crates/proxy/src/ninja/record.rs
 @@ -0,0 +1,284 @@
@@ -2893,10 +3382,10 @@ index 0000000000000000000000000000000000000000..5bcbb3dc765aa48917bc2cc31fba63ca
 +}
 diff --git a/crates/proxy/src/ninja/tests.rs b/crates/proxy/src/ninja/tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b2a95c09e2806deb8bbea87923bedcf62a902925
+index 0000000..c66d2a5
 --- /dev/null
 +++ b/crates/proxy/src/ninja/tests.rs
-@@ -0,0 +1,411 @@
+@@ -0,0 +1,424 @@
 +#![allow(clippy::unwrap_used, reason = "protocol fixture assertions")]
 +
 +use concord_config::proxy::{NinjaMethod, NinjaPaddingMode, NinjaPassOpts};
@@ -2960,9 +3449,18 @@ index 0000000000000000000000000000000000000000..b2a95c09e2806deb8bbea87923bedcf6
 +}
 +
 +async fn request(
++    io: impl AsyncRead + Unpin,
++    keys: Arc<CoreKeys>,
++    with_pass: Option<Arc<PassKeys>>,
++) -> (Vec<u8>, Vec<usize>) {
++    request_records(io, keys, with_pass, None).await
++}
++
++async fn request_records(
 +    mut io: impl AsyncRead + Unpin,
 +    keys: Arc<CoreKeys>,
 +    with_pass: Option<Arc<PassKeys>>,
++    limit: Option<usize>,
 +) -> (Vec<u8>, Vec<usize>) {
 +    // Test-only decoder; no destination is opened or forwarded.
 +    let mut plaintext = Vec::new();
@@ -2988,6 +3486,9 @@ index 0000000000000000000000000000000000000000..b2a95c09e2806deb8bbea87923bedcf6
 +                plaintext.extend_from_slice(payload);
 +            }
 +            record_sizes.push(len);
++            if limit == Some(record_sizes.len()) {
++                break;
++            }
 +        }
 +    } else {
 +        io.read_to_end(&mut plaintext).await.unwrap();
@@ -3287,13 +3788,14 @@ index 0000000000000000000000000000000000000000..b2a95c09e2806deb8bbea87923bedcf6
 +            let mut tls = acceptor.accept(raw).await.unwrap();
 +            assert_eq!(tls.get_ref().1.server_name(), Some("relay.example.test"));
 +            assert_eq!(tls.get_ref().1.alpn_protocol(), Some(&b"http/1.1"[..]));
++            let method = NinjaMethod::Aes128Gcm;
++            let (payload, frames) =
++                request_records(&mut tls, keys(method), Some(pass(method, "test-pass").0), Some(1)).await;
++            assert_eq!(payload, b"loopback only");
++            assert_eq!(frames.len(), 1);
 +            let (_, reply) = vector();
 +            tls.write_all(&reply).await.unwrap();
 +            tls.flush().await.unwrap();
-+            let method = NinjaMethod::Aes128Gcm;
-+            let (payload, frames) = request(&mut tls, keys(method), Some(pass(method, "test-pass").0)).await;
-+            assert_eq!(payload, b"loopback only");
-+            assert_eq!(frames.len(), 1);
 +            tls.shutdown().await.unwrap();
 +        };
 +        let client = async {
@@ -3308,8 +3810,21 @@ index 0000000000000000000000000000000000000000..b2a95c09e2806deb8bbea87923bedcf6
 +        tokio::join!(server, client);
 +    }).await;
 +}
+diff --git a/crates/proxy/src/node.rs b/crates/proxy/src/node.rs
+index 379548d..189b8fa 100644
+--- a/crates/proxy/src/node.rs
++++ b/crates/proxy/src/node.rs
+@@ -95,7 +95,7 @@ impl Egress {
+             let inner = cx.enter(&self.name)?;
+             return cx.env.nodes.dial_via(via, &inner, server).await;
+         }
+-        let proxy_cx = DialCx::new(cx.env, Initiator::Proxy, cx.deadline);
++        let proxy_cx = DialCx::new(cx.env, Initiator::Proxy, cx.deadline).with_trace(cx.trace());
+         let stream = dial_stream(&proxy_cx, server, self.version, &self.sock_opts(cx.env)).await?;
+         cx.mark(ConnStep::Connected);
+         Ok(stream)
 diff --git a/crates/proxy/src/ss/mod.rs b/crates/proxy/src/ss/mod.rs
-index 2dbd7dc61f1e590cfaf7f04237482e77140a34e7..de1fd10b3fc8b624523705c570303044d74de54d 100644
+index 2dbd7dc..de1fd10 100644
 --- a/crates/proxy/src/ss/mod.rs
 +++ b/crates/proxy/src/ss/mod.rs
 @@ -2,6 +2,7 @@ mod chunk;
@@ -3423,7 +3938,7 @@ index 2dbd7dc61f1e590cfaf7f04237482e77140a34e7..de1fd10b3fc8b624523705c570303044
  
 diff --git a/crates/proxy/src/ss/viewturbo.rs b/crates/proxy/src/ss/viewturbo.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3ffac037eb89dd68dcefc7676ad08a56fe3dcfd0
+index 0000000..3ffac03
 --- /dev/null
 +++ b/crates/proxy/src/ss/viewturbo.rs
 @@ -0,0 +1,196 @@
@@ -3625,7 +4140,7 @@ index 0000000000000000000000000000000000000000..3ffac037eb89dd68dcefc7676ad08a56
 +mod tests;
 diff --git a/crates/proxy/src/ss/viewturbo/tests.rs b/crates/proxy/src/ss/viewturbo/tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..f9ca7b8646260cc1fb6d0b1b2720c81e7ba66038
+index 0000000..f9ca7b8
 --- /dev/null
 +++ b/crates/proxy/src/ss/viewturbo/tests.rs
 @@ -0,0 +1,374 @@
@@ -4004,7 +4519,7 @@ index 0000000000000000000000000000000000000000..f9ca7b8646260cc1fb6d0b1b2720c81e
 +    .unwrap();
 +}
 diff --git a/crates/proxy/src/trojan.rs b/crates/proxy/src/trojan.rs
-index b9e21945d20afac61e902c22a92ac045ae668ced..edaf865509dacd28feff2bd094d1ed648f786b16 100644
+index b9e2194..edaf865 100644
 --- a/crates/proxy/src/trojan.rs
 +++ b/crates/proxy/src/trojan.rs
 @@ -6,6 +6,7 @@ use concord_common::{
@@ -4075,7 +4590,7 @@ index b9e21945d20afac61e902c22a92ac045ae668ced..edaf865509dacd28feff2bd094d1ed64
          let dst = Address::new("example.com", 53);
 diff --git a/crates/proxy/src/trojan_fastup_tests.rs b/crates/proxy/src/trojan_fastup_tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..1a99f9e6f9cbebdaf9801124dbe5f0283f1184a8
+index 0000000..364925d
 --- /dev/null
 +++ b/crates/proxy/src/trojan_fastup_tests.rs
 @@ -0,0 +1,141 @@
@@ -4158,7 +4673,7 @@ index 0000000000000000000000000000000000000000..1a99f9e6f9cbebdaf9801124dbe5f028
 +fn node(port: u16, mux: bool) -> Arc<dyn Outbound> {
 +    let mut raw = json!({
 +        "name": "fastup-fixture", "type": "trojan", "server": "localhost", "port": port,
-+        "password": "fixture-password", "mpw": "fixture-mpw-ü", "skip-cert-verify": true,
++        "password": "fixture-password#FaStUP", "mpw": "fixture-mpw-ü", "skip-cert-verify": true,
 +    });
 +    if !mux {
 +        raw["smux"] = json!({"enabled": false});
@@ -4222,10 +4737,10 @@ index 0000000000000000000000000000000000000000..1a99f9e6f9cbebdaf9801124dbe5f028
 +}
 diff --git a/crates/proxy/src/x365.rs b/crates/proxy/src/x365.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..c6eed5d9cd5fb13f1131425b4a675202b65971be
+index 0000000..a236ea7
 --- /dev/null
 +++ b/crates/proxy/src/x365.rs
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,306 @@
 +use std::io;
 +use std::pin::Pin;
 +use std::sync::Arc;
@@ -4451,7 +4966,11 @@ index 0000000000000000000000000000000000000000..c6eed5d9cd5fb13f1131425b4a675202
 +    Ok(Arc::new(X365 {
 +        info: info_for(
 +            def,
-+            OutboundKind::X365,
++            if opts.legacy_vless {
++                OutboundKind::Vless
++            } else {
++                OutboundKind::X365
++            },
 +            &opts.server,
 +            opts.port,
 +            def.common.udp,
@@ -4530,7 +5049,7 @@ index 0000000000000000000000000000000000000000..c6eed5d9cd5fb13f1131425b4a675202
 +}
 diff --git a/crates/proxy/testdata/ninja-go-aes128-pass.hex b/crates/proxy/testdata/ninja-go-aes128-pass.hex
 new file mode 100644
-index 0000000000000000000000000000000000000000..29cbbb79245410329dac650a708866fc32a2a10f
+index 0000000..29cbbb7
 --- /dev/null
 +++ b/crates/proxy/testdata/ninja-go-aes128-pass.hex
 @@ -0,0 +1,6 @@
@@ -4541,7 +5060,7 @@ index 0000000000000000000000000000000000000000..29cbbb79245410329dac650a708866fc
 +6efb6f1b2458f03e23ae57eb713d926510e02fbc070fafcefb117df4e7aa29a65a2470a05fc5c1b19bc68d708d7589c639ce76b93636c8dbee2ed59a2b953cf130639b80ab46a3bb404166d42401b5a9d86f382c74127be3dca469373393c2a3a91d6f2e27c311c12a2a1ebe5f997408a6a04a13158d3a75e7257109c343356a3f5c8b2723b3589d8650552440c03050984af0a30a78e3048cfca001b4c9e550a17a0b90fcc2d89b9011dc3969accdf85090feadfe2e0d6f920dac83125adf008bd5dae07a311d9e43a3fb7e10db9283781cfdae389eef776d0b2aa0a046a21f4bc77dbf3181abfbadb1685fe73d8d079f266913be0184747101fd19be0fa189d8a33b8052d6cfdbbf9d9bc135c26923f9560a34f713ab299524d0c5de33269b0ff641d2c3f5907b3b27bff16cacfe1be37599b13289dd437ca24cbca26a8a2aa77326e614f716c0d244a82b18a5097693ac9ea3793d120f13e224ddb4987b8a790aba5b1e7bcd1cd95b7dcacb5593ad45bafb0b82b67a678814eded58a778f6b140754406cfe70f7b8dc91e4582bdcfb2cd2283032a748ac550e7d6f9c28e0fa70ce860962ebb4caf38e8e0feb06f54d76067c8c0e91d7a1929bc9710bf4e09962001e20013efb43cc1fc9ccd2df2eb7abd9a9b7d57a9b32d1795ea610950ca460cd1b2f310646e25b7e50669bdc286e68f43c16e0a652d6ba6380a6e41fe14c2d986a3d4a428cc8d58a78871098c0998891d076475233373e8dca3af7a625b10a138cd426a4f34739decc4616920a4f14839477aea3ee14197d7e84a9349effa8d8bb56599ff19789e5058fd23b0e62ba90da47f304a34e70ef1856fb15f6cb7ae7013b1e0e74b2587a1d6f85d5e97827bb9ffe27ce14299d4e326bcd570c2029a145f3edc4b50241762dbcc548dcaecf38ffb37fd22be8901517fe9e7139236d33f5b216b31b953cc5491c652758b1eb14dc7c28b6b7fd20e3664a8cfe2eda0e59b34bfdca9f7635e0fb7f9b342996b7f2350e6c9a91e315376cfa947f110e8fa92b535c758a36e634fef2d03b11ef1adf2d688034b69a959b2f076b1df0df0c298c2
 +397d2f78b9820ee928041d9ab3955220abe2013f30d185f249fca2dddf60825ad974f9f55b258879094784eed7ba3c095c253e60f964d65236331ba67007c89e14b1b6ef9ae089224f9446dcfa190597e1381896d7875abc458da3640f193afba8e243606da6f80eabadc099f1ff92dd3dfa761941f513fae834c42e2de295443af1d300486c25c715e360fbb308d2ddb913cfd47bc8fb4e5ba4d52c17e0d3e6d384d47d5a73316aa723ca851a4d8b8542aa6b980c5aaa5aaa48795767f2e8aa4b4cb4476d46b3ee24e296d3cc30cc9fa886707e3135aabe124f4b177b00def5025c600ccfdea94819313f0af1b24e29c087c1e8a7dfa44af7f6f7a0484d4596f04e2bb01e83d76223285936e22035d75968038cfc05a1f3662518a774a8371801da06de25d465624ba1ec29e1760cc3784dafed351889545aa77e68e11e79201798b8f5fec8f43d814485df0a20e4458eb03466bbf4b5b55c1ce9b936d0d06a771044382b52b5b691d8e3a898c8dc66a0961f9584a10a3077dd816fb04d2103bfdebcd799a8d56a09e11e11193fe080f61bd6eaea2b121584365da61f6ecb52718f9554e57bf81b6e7f5d72e03352d7f5d9dc0c2c8dfe8ae10253c21c69f9428d061446a5b266a303548ac0cc57ca123d188a02d8f6ca93d3803765cae52f98966843a7973539b325dec0
 diff --git a/crates/transport/Cargo.toml b/crates/transport/Cargo.toml
-index c1b802e18f437f80d7cdae8818d3623dce112668..ec9c4005bf8b1b2aa9bfd96488e0d92e3ea2a69d 100644
+index c1b802e..ec9c400 100644
 --- a/crates/transport/Cargo.toml
 +++ b/crates/transport/Cargo.toml
 @@ -26,13 +26,13 @@ bytes = { workspace = true }
@@ -4560,7 +5079,7 @@ index c1b802e18f437f80d7cdae8818d3623dce112668..ec9c4005bf8b1b2aa9bfd96488e0d92e
  rustls = { workspace = true }
  tokio-rustls = { workspace = true }
 diff --git a/crates/transport/src/lib.rs b/crates/transport/src/lib.rs
-index fc5595b01d0cd18a3aeb3b3223df61d89adfa6f2..25baef7f173920c1bd07165a1ac6ac3d4fc9848f 100644
+index fc5595b..25baef7 100644
 --- a/crates/transport/src/lib.rs
 +++ b/crates/transport/src/lib.rs
 @@ -78,6 +78,9 @@ pub fn shadow_tls_dial(dial: DialFn, client: Arc<ShadowTlsClient>, host: String)
@@ -4584,7 +5103,7 @@ index fc5595b01d0cd18a3aeb3b3223df61d89adfa6f2..25baef7f173920c1bd07165a1ac6ac3d
                      h2_transport::connect(stream, opts, &self.tasks).await?
                  }
 diff --git a/crates/transport/src/ws/mod.rs b/crates/transport/src/ws/mod.rs
-index ba2a3ca5c435501ee2459b69b43362932fff5c9f..768969a6d974f71530e3f853c02f7a4415345f5f 100644
+index ba2a3ca..768969a 100644
 --- a/crates/transport/src/ws/mod.rs
 +++ b/crates/transport/src/ws/mod.rs
 @@ -1,6 +1,9 @@
@@ -4599,7 +5118,7 @@ index ba2a3ca5c435501ee2459b69b43362932fff5c9f..768969a6d974f71530e3f853c02f7a44
  use std::pin::Pin;
 diff --git a/crates/transport/src/ws/ninja.rs b/crates/transport/src/ws/ninja.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ded5ba7a076b6b63f3c6c7b6cd0e50a72788108a
+index 0000000..ded5ba7
 --- /dev/null
 +++ b/crates/transport/src/ws/ninja.rs
 @@ -0,0 +1,94 @@
@@ -4698,13 +5217,18 @@ index 0000000000000000000000000000000000000000..ded5ba7a076b6b63f3c6c7b6cd0e50a7
 +    }
 +}
 diff --git a/docs/compatibility.md b/docs/compatibility.md
-index 5ab84fc9e94905263ff8e14d6afb7fb103bb53ac..6daf51b39eea674a8d89c3e2fc9ca80848dfc909 100644
+index 5ab84fc..08f97f5 100644
 --- a/docs/compatibility.md
 +++ b/docs/compatibility.md
-@@ -194,6 +194,13 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
+@@ -194,6 +194,18 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
    QUIC datagram capacity and oversized packets are dropped without retiring the tunnel or returning PMTU ICMP.
    H2 drops received capsules larger than the configured MTU. The `masque-l4` benchmark uses a local H3
    CONNECT peer and covers TCP.
++- **FlClash MG pre1:** `type: vless` with a `#x365` UUID suffix selects the private X365 stream and
++  retains the VLESS display name. Untagged VLESS, including `network: xhttp`, stays on the stock path.
++  FastUP is selected by a `#fastup` Trojan password suffix, with or without `mpw`; default h2mux
++  is used only when there is no explicit `smux` map. The marker is removed before authentication.
++  AnyTLS share links preserve `fp` separately from `hpkp`. ViewTurbo accepts both `#vt` and `#viewTurbo`.
 +- **Ninja:** client-only TCP, optionally over TLS and WebSocket and with Pass framing. `node_password` is the
 +  node token password, separate from `password`; Pass takes its own `pass-opts.password` and the original
 +  underscore padding keys. `udp: true` is warned and does not enable UDP. `ws-opts` is ignored with TCP, and
@@ -4716,7 +5240,7 @@ index 5ab84fc9e94905263ff8e14d6afb7fb103bb53ac..6daf51b39eea674a8d89c3e2fc9ca808
    rejected when the node is built, and padding statistics are approximated.
  - **Hysteria2 `realm-opts`:** works against mihomo's `hysteria2-realm` listener, including through two NATs; it speaks
 diff --git a/schema/config-schema.json b/schema/config-schema.json
-index f4bcfacda34f57319e16950fa06f6193f814ec72..0b04f21fbc1d6048b32aa09e109a38c324002e2e 100644
+index f4bcfac..0b04f21 100644
 --- a/schema/config-schema.json
 +++ b/schema/config-schema.json
 @@ -494,6 +494,9 @@
@@ -4729,3 +5253,24 @@ index f4bcfacda34f57319e16950fa06f6193f814ec72..0b04f21fbc1d6048b32aa09e109a38c3
        "wireguard",
        "masque",
        "hysteria",
+diff --git a/xtask/ratchets.txt b/xtask/ratchets.txt
+index fe4f91c..730e093 100644
+--- a/xtask/ratchets.txt
++++ b/xtask/ratchets.txt
+@@ -1,13 +1,13 @@
+ # Generated by `cargo test -p xtask ratchets::tests::regenerate -- --ignored`, then reviewed.
+ # A number may go up only with `raised from <old>: <reason>`; see `.agents/rules.md`.
+-file-lines crates/config/src/proxy/parse.rs 940
+-file-lines crates/config/src/share_link/decode.rs 941 raised from 940: subscription text falls back to URL-safe base64 after the standard alphabet; folding the fallback into urlx needs a wider import that wraps onto its own line, so back down when share_link/decode.rs is split
++file-lines crates/config/src/proxy/parse.rs 941 raised from 940: dispatch the pre1 VLESS marker to the X365 parser
++file-lines crates/config/src/share_link/decode.rs 942 raised from 941: retain the AnyTLS client fingerprint during share-link import
+ file-lines crates/proxy/src/vmess/crypto.rs 807
+ file-lines crates/tls/src/record.rs 989
+ fn-lines crates/config/src/profile.rs::load_raw 183
+ fn-lines crates/config/src/profile.rs::resolve_groups 144 raised from 142: a group in `use` and GLOBAL as a member are refused at load, as mihomo does
+ fn-lines crates/config/src/rule.rs::build_cond 125
+-fn-lines crates/config/src/share_link/decode.rs::decode_line 294
++fn-lines crates/config/src/share_link/decode.rs::decode_line 295 raised from 294: retain the AnyTLS client fingerprint during share-link import
+ fn-lines crates/config/src/share_link/decode.rs::decode_vmess 172
+ fn-lines crates/config/src/share_link/decode.rs::v_share_link 148
+ fn-lines crates/dns/src/build.rs::Resolver::new 149

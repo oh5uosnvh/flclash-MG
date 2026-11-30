@@ -3,11 +3,15 @@ allow-lan: false
 mode: rule
 proxies:
   - name: MG-X365
-    type: x365
+    type: vless
     server: 192.0.2.10
     port: 443
-    uuid: '01234567-89ab-4cde-8123-456789abcdef'
-    network: tcp
+    uuid: '01234567-89ab-4cde-8123-456789abcdef#X365'
+    network: xhttp
+    xhttp-opts:
+      host: fixture.invalid
+      path: /fixture
+      mode: stream-one
   - name: MG-Blackstone-Session
     type: xhttp
     server: 192.0.2.11
@@ -28,7 +32,7 @@ proxies:
     server: 192.0.2.13
     port: 8388
     cipher: chacha20-ietf-poly1305
-    password: 'fixture-password#viewTurbo'
+    password: 'fixture-password#VT'
   - name: MG-Shanlian
     type: anytls
     server: 192.0.2.14
@@ -39,7 +43,7 @@ proxies:
     type: trojan
     server: 192.0.2.15
     port: 443
-    password: fixture-trojan-password
+    password: 'fixture-trojan-password#fastup'
     mpw: fixture-mpw
     sni: fixture.invalid
   - name: MG-Ninja
@@ -78,6 +82,7 @@ proxies:
     server: 198.51.100.12
     port: 443
     password: fixture-trojan-password
+    mpw: fixture-unused-mpw
     sni: fixture.invalid
   - name: Stock-VLESS-XHTTP
     type: vless

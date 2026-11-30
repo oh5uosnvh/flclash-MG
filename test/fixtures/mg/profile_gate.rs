@@ -56,13 +56,24 @@ async fn private_profile_builds_without_dialing() {
         for name in NODES {
             let proxy = profile.proxies.iter().find(|p| p.name == *name).unwrap();
             match (*name, &proxy.kind) {
-                ("MG-X365", ProxyKind::X365(_)) => {}
+                ("MG-X365", ProxyKind::X365(o)) => {
+                    assert_eq!(o.uuid, "01234567-89ab-4cde-8123-456789abcdef");
+                    assert!(o.legacy_vless);
+                    assert!(matches!(
+                        &o.transport,
+                        concord_config::proxy::Transport::Xhttp(_)
+                    ));
+                }
                 ("MG-Blackstone-Session" | "MG-Blackstone-FakeNet", ProxyKind::Blackstone(o)) => {
                     assert_eq!(o.session.len(), 136);
                 }
-                ("MG-ViewTurbo", ProxyKind::Ss(o)) => assert!(o.password.ends_with("#viewTurbo")),
+                ("MG-ViewTurbo", ProxyKind::Ss(o)) => assert!(o.password.ends_with("#VT")),
                 ("MG-Shanlian", ProxyKind::AnyTls(o)) => assert!(o.password.ends_with("#SL")),
-                ("MG-Fastup", ProxyKind::Trojan(o)) => assert_eq!(o.mpw, "fixture-mpw"),
+                ("MG-Fastup", ProxyKind::Trojan(o)) => {
+                    assert_eq!(o.password, "fixture-trojan-password");
+                    assert_eq!(o.mpw, "fixture-mpw");
+                    assert_eq!(proxy.smux.as_ref().unwrap().protocol, "h2mux");
+                }
                 ("MG-Ninja", ProxyKind::Ninja(o)) => {
                     assert!(o.tls.enabled && o.ws.is_none());
                     assert_eq!(o.tls.server_name, "fixture.invalid");
@@ -87,6 +98,9 @@ async fn private_profile_builds_without_dialing() {
             let outbound = build_outbound(proxy, &ctx)
                 .unwrap_or_else(|err| panic!("android={android}, {name}: {err}"));
             assert_eq!(outbound.info().name.as_ref(), *name);
+            if *name == "MG-X365" {
+                assert_eq!(outbound.info().kind.wire_name(), "Vless");
+            }
             if *name == "MG-Ninja" {
                 assert!(
                     !outbound.info().udp,
