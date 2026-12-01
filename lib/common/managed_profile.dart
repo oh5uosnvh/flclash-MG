@@ -108,6 +108,10 @@ const _sharedRegionAliases = {
   '金斯敦': {'圣文森特', '牙买加'},
 };
 final _flagPattern = RegExp(r'[\u{1F1E6}-\u{1F1FF}]{2}', unicode: true);
+final _existingFlag = RegExp(
+  r'[\u{1F1E6}-\u{1F1FF}]{2}|[\u{1F38C}\u{1F3C1}\u{1F3F3}\u{1F3F4}\u{1F6A9}]',
+  unicode: true,
+);
 final _countryFlag = RegExp(r'^[\u{1F1E6}-\u{1F1FF}]{2}$', unicode: true);
 final _word = RegExp(r'\p{L}+', unicode: true);
 final _ideographs = RegExp(r'[\u3400-\u9FFF]', unicode: true);
@@ -189,18 +193,19 @@ String _name(ManagedProfileConfig entry) => _text(entry['name'], 'name');
 String _words(String text) =>
     _word.allMatches(text.toLowerCase()).map((match) => match[0]).join(' ');
 
-final class _ManagedSettings {
-  _ManagedSettings(this.template, this.aliases, this.flags, this.ranks);
+final class ManagedRegionMapping {
+  ManagedRegionMapping._(this._aliases, this._flags);
 
-  final ManagedProfileConfig template;
-  final Map<String, String> aliases;
-  final Map<String, String> flags;
-  final Map<String, int> ranks;
+  static final defaults = ManagedRegionMapping.parse();
 
-  factory _ManagedSettings.parse(ManagedProfileSettings settings) {
-    final template = _readMap(settings.templateYaml, 'template');
-    _validateTemplate(template);
-    final regions = _readMap(settings.regionAliasesYaml, 'region aliases');
+  final Map<String, String> _aliases;
+  final Map<String, String> _flags;
+
+  factory ManagedRegionMapping.parse({
+    String regionAliasesYaml = defaultManagedProfileRegionAliasesYaml,
+    String regionFlagsYaml = defaultManagedProfileRegionFlagsYaml,
+  }) {
+    final regions = _readMap(regionAliasesYaml, 'region aliases');
     final aliases = <String, String>{};
     for (final MapEntry(key: region, :value) in regions.entries) {
       final entries = _strings(value, 'region aliases');
@@ -227,7 +232,7 @@ final class _ManagedSettings {
     final flags = <String, String>{};
     final usedFlags = <String>{};
     for (final MapEntry(key: region, :value) in _readMap(
-      settings.regionFlagsYaml,
+      regionFlagsYaml,
       'region flags',
     ).entries) {
       if (value is! String ||
@@ -242,21 +247,14 @@ final class _ManagedSettings {
         flags[region] = value;
       }
     }
-    final order = _strings(
-      _load(settings.regionSortOrderYaml, 'region sort order'),
-      'region sort order',
-    );
-    final ranks = <String, int>{};
-    for (final region in order) {
-      if (ranks.containsKey(region)) {
-        throw const FormatException('Sort order must list distinct regions.');
-      }
-      ranks[region] = ranks.length;
-    }
-    return _ManagedSettings(template, aliases, flags, ranks);
+    return ManagedRegionMapping._(aliases, flags);
   }
 
-  int rank(String region) => ranks[region] ?? ranks.length;
+  String addMissingFlag(String name) {
+    if (_existingFlag.hasMatch(name)) return name;
+    final flag = _flags[regionOf(name)];
+    return flag == null ? name : '$flag $name';
+  }
 
   String? regionOf(String name) {
     if (_infoTitle.hasMatch(name) ||
@@ -264,12 +262,12 @@ final class _ManagedSettings {
       return null;
     }
     final words = _words(name);
-    final exact = aliases[words];
+    final exact = _aliases[words];
     if (exact != null) return exact;
     final padded = ' $words ';
     String? best;
     var length = 0;
-    for (final MapEntry(key: alias, value: region) in aliases.entries) {
+    for (final MapEntry(key: alias, value: region) in _aliases.entries) {
       if (alias.length <= length) continue;
       final matches = _ideographs.hasMatch(alias)
           ? words.contains(alias)
@@ -281,7 +279,7 @@ final class _ManagedSettings {
     }
     if (best != null) return best;
     for (final Match flag in _flagPattern.allMatches(name)) {
-      for (final MapEntry(key: region, value: emoji) in flags.entries) {
+      for (final MapEntry(key: region, value: emoji) in _flags.entries) {
         if (emoji == flag[0]) return region;
       }
     }
@@ -293,22 +291,53 @@ final class _ManagedSettings {
     final core = original.replaceAll(_flagPattern, '').trim();
     final only =
         core.isEmpty ||
-        aliases[_words(core)] == region && !_digit.hasMatch(core);
+        _aliases[_words(core)] == region && !_digit.hasMatch(core);
     final numbered = _regionNumber.firstMatch(core);
     final String label;
     if (only) {
       label = region;
-    } else if (numbered != null && aliases[_words(numbered[1]!)] == region) {
+    } else if (numbered != null && _aliases[_words(numbered[1]!)] == region) {
       label = '$region ${numbered[2]!.padLeft(2, '0')}';
     } else {
       label = core;
     }
-    final flag = flags[region];
+    final flag = _flags[region];
     if (flag == null) return label;
     final isCanonical =
-        only || numbered != null && aliases[_words(numbered[1]!)] == region;
+        only || numbered != null && _aliases[_words(numbered[1]!)] == region;
     return isCanonical ? '$flag$label' : '$flag $label';
   }
+}
+
+final class _ManagedSettings {
+  _ManagedSettings(this.template, this.mapping, this.ranks);
+
+  final ManagedProfileConfig template;
+  final ManagedRegionMapping mapping;
+  final Map<String, int> ranks;
+
+  factory _ManagedSettings.parse(ManagedProfileSettings settings) {
+    final template = _readMap(settings.templateYaml, 'template');
+    _validateTemplate(template);
+    final mapping = ManagedRegionMapping.parse(
+      regionAliasesYaml: settings.regionAliasesYaml,
+      regionFlagsYaml: settings.regionFlagsYaml,
+    );
+    final order = _strings(
+      _load(settings.regionSortOrderYaml, 'region sort order'),
+      'region sort order',
+    );
+    final ranks = <String, int>{};
+    for (final region in order) {
+      if (ranks.containsKey(region)) {
+        throw const FormatException('Sort order must list distinct regions.');
+      }
+      ranks[region] = ranks.length;
+    }
+    return _ManagedSettings(template, mapping, ranks);
+  }
+
+  int rank(String region) => ranks[region] ?? ranks.length;
 }
 
 void _validateTemplate(ManagedProfileConfig config) {
@@ -355,8 +384,8 @@ List<String> _providerMembers(ManagedProfileConfig group) =>
 final class _Node {
   _Node(this.proxy, _ManagedSettings settings, {required bool retained})
     : raw = _name(proxy),
-      region = settings.regionOf(_name(proxy)) {
-    name = retained ? raw : settings.displayName(raw, region);
+      region = settings.mapping.regionOf(_name(proxy)) {
+    name = retained ? raw : settings.mapping.displayName(raw, region);
   }
 
   final ManagedProfileConfig proxy;
@@ -420,7 +449,7 @@ ManagedProfileConfig _build(
   for (final node in previous) {
     final region = node.region;
     if (region == null) continue;
-    final base = settings.displayName(region, region);
+    final base = settings.mapping.displayName(region, region);
     if (node.name.startsWith('$base ') &&
         _numericSuffix.hasMatch(node.name.substring(base.length + 1))) {
       numberedRegions.add(base);
@@ -446,7 +475,7 @@ ManagedProfileConfig _build(
     final region = node.region;
     final regionBase = region == null
         ? null
-        : settings.displayName(region, region);
+        : settings.mapping.displayName(region, region);
     final flag = _flagPattern.matchAsPrefix(base);
     final prefixEnd = flag == null ? 0 : flag.end;
     final core = base.substring(prefixEnd).trimLeft();

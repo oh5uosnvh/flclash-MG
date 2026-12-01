@@ -69,6 +69,9 @@ extension ManagedProfilesAction on ProfilesAction {
     if (!await preferences.setManagedSetting(key, value)) {
       throw const FormatException('Could not save template settings.');
     }
+    if (key == 'regions' || key == 'flags') {
+      _managedRef.invalidate(importedRegionMappingProvider);
+    }
   });
 
   Future<int> createManagedProfile(String label) =>

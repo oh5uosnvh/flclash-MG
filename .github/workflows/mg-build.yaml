@@ -190,7 +190,8 @@ jobs:
             test/views/general_config_test.dart \
             test/views/managed_templates_test.dart \
             test/lint/text_field_suggestions_test.dart \
-            test/widgets/profile_focus_test.dart
+            test/widgets/profile_focus_test.dart \
+            test/widgets/proxy_card_focus_test.dart
           flutter test --no-pub test/widgets/uncovered_views_test.dart \
             --plain-name 'proxy overflow keeps its timeout actions reachable'
       - name: Build and verify Android APK

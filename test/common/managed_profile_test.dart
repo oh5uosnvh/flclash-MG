@@ -25,6 +25,33 @@ Map<Object?, Object?> _group(ManagedProfileConfig config, String name) =>
     ).singleWhere((group) => group['name'] == name);
 
 void main() {
+  test('adds a mapped flag without changing any of the original name', () {
+    final mapping = ManagedRegionMapping.defaults;
+    for (final (name, expected) in const [
+      ('HK-01', '🇭🇰 HK-01'),
+      ('东京 02', '🇯🇵 东京 02'),
+      ('  HK-03  ', '🇭🇰   HK-03  '),
+      ('HK 🇺🇸 backup', 'HK 🇺🇸 backup'),
+      ('HK 🏳️‍🌈', 'HK 🏳️‍🌈'),
+      ('HK 🏴󠁧󠁢󠁳󠁣󠁴󠁿', 'HK 🏴󠁧󠁢󠁳󠁣󠁴󠁿'),
+      ('HK 剩余流量', 'HK 剩余流量'),
+      ('hk.example.com', 'hk.example.com'),
+      ('Unmapped-77', 'Unmapped-77'),
+    ]) {
+      expect(mapping.addMissingFlag(name), expected);
+      expect(mapping.addMissingFlag(expected), expected);
+    }
+  });
+
+  test('honors custom aliases and leaves entries with no flag alone', () {
+    final mapping = ManagedRegionMapping.parse(
+      regionAliasesYaml: '{West: [edgewest], East: [edgeeast]}',
+      regionFlagsYaml: '{West: 🇫🇷, 未知: 🌐}',
+    );
+    expect(mapping.addMissingFlag('edgewest-01'), '🇫🇷 edgewest-01');
+    expect(mapping.addMissingFlag('edgeeast-01'), 'edgeeast-01');
+  });
+
   test('defaults validate and produce a usable empty profile', () {
     const ManagedProfileSettings().validate();
     final text = buildManagedProfileYaml();

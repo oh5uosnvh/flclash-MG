@@ -1,3 +1,4 @@
+import 'package:fl_clash/common/preferences.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
@@ -8,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../helpers/test_app.dart';
 import '../helpers/test_profiles.dart';
@@ -17,6 +19,12 @@ const _testUrl = 'https://example.com/generate_204';
 
 class _RecordingProxiesAction extends ProxiesAction {
   static final List<String> tested = [];
+  static final List<(String, String)> selected = [];
+
+  @override
+  void changeProxyDebounce(String groupName, String proxyName) {
+    selected.add((groupName, proxyName));
+  }
 
   @override
   Future<void> proxyDelayTest(Proxy proxy, [String? testUrl]) async {
@@ -31,13 +39,14 @@ void main() {
 
   setUp(() {
     _RecordingProxiesAction.tested.clear();
+    _RecordingProxiesAction.selected.clear();
     container = ProviderContainer(
       overrides: [
         profilesProvider.overrideWith(TestProfiles.new),
         proxiesActionProvider.overrideWith(_RecordingProxiesAction.new),
         delayDataSourceProvider.overrideWithBuild(
           (_, _) => {
-            _testUrl: {'proxy 0': 123, 'proxy 1': 456},
+            _testUrl: {'proxy 0': 123, 'proxy 1': 456, 'edgewest-01': 789},
           },
         ),
       ],
@@ -48,7 +57,11 @@ void main() {
 
   tearDown(() => container.dispose());
 
-  Future<void> pumpCards(WidgetTester tester, ProxyCardType type) async {
+  Future<void> pumpCards(
+    WidgetTester tester,
+    ProxyCardType type, {
+    List<String> names = const ['proxy 0', 'proxy 1'],
+  }) async {
     tester.view.physicalSize = const Size(900, 600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -61,14 +74,14 @@ void main() {
           homeBuilder: (child) => HostScaffold(body: child),
           child: Column(
             children: [
-              for (var index = 0; index < 2; index++)
+              for (final (index, name) in names.indexed)
                 SizedBox(
                   height: 120,
                   child: ProxyCard(
                     key: ValueKey('proxy $index'),
                     groupName: 'group',
                     testUrl: _testUrl,
-                    proxy: Proxy(name: 'proxy $index', type: 'Shadowsocks'),
+                    proxy: Proxy(name: name, type: 'Shadowsocks'),
                     groupType: GroupType.Selector,
                     type: type,
                   ),
@@ -93,6 +106,71 @@ void main() {
     }
     fail('proxy card $index was not reachable by tab');
   }
+
+  testWidgets('only ordinary profiles show flags and actions use raw names', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'managedProfile.regions': '{West: [edgewest]}',
+      'managedProfile.flags': '{West: 🇫🇷}',
+    });
+    await tester.runAsync(preferences.rebind);
+    addTearDown(() async {
+      SharedPreferences.setMockInitialValues({});
+      await preferences.rebind();
+    });
+    const profile = Profile(id: 1, autoUpdateDuration: Duration.zero);
+    final profiles = container.read(profilesProvider.notifier);
+    profiles.put(profile);
+    container.read(currentProfileIdProvider.notifier).value = profile.id;
+    await tester.runAsync(
+      () => container.read(importedRegionMappingProvider.future),
+    );
+
+    const raw = 'edgewest-01';
+    const alreadyFlagged = 'edgewest 🇯🇵 backup';
+    const decorated = '🇫🇷 $raw';
+    await pumpCards(
+      tester,
+      ProxyCardType.standard,
+      names: [raw, alreadyFlagged],
+    );
+    expect(find.text(decorated, findRichText: true), findsOneWidget);
+    expect(find.text(alreadyFlagged, findRichText: true), findsOneWidget);
+
+    await tester.tap(find.text(decorated, findRichText: true));
+    expect(_RecordingProxiesAction.selected, [('group', raw)]);
+    await tester.tap(find.text('789 ms'));
+    expect(_RecordingProxiesAction.tested, [raw]);
+
+    for (final type in [
+      ProfileType.url,
+      ProfileType.custom,
+      ProfileType.managed,
+    ]) {
+      profiles.put(profile.copyWith(type: type));
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          type == ProfileType.url ? decorated : raw,
+          findRichText: true,
+        ),
+        findsOneWidget,
+      );
+    }
+
+    profiles.put(profile);
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await container
+          .read(profilesActionProvider.notifier)
+          .writeManagedSetting('flags', '{West: 🇸🇬}');
+      await container.read(importedRegionMappingProvider.future);
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('🇸🇬 $raw', findRichText: true), findsOneWidget);
+    expect(find.text(decorated, findRichText: true), findsNothing);
+  });
 
   for (final type in ProxyCardType.values) {
     testWidgets('arrow right from a ${type.name} proxy card focuses its '

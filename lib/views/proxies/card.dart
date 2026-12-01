@@ -58,12 +58,12 @@ class ProxyCard extends ConsumerWidget {
 
   Measure get measure => globalState.measure;
 
-  Widget _buildProxyNameText(BuildContext context) {
+  Widget _buildProxyNameText(BuildContext context, String name) {
     if (type == ProxyCardType.compact) {
       return SizedBox(
         height: measure.textHeight(AppTextStyle.subheadline) * 1,
         child: EmojiText(
-          proxy.name,
+          name,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: AppTextStyle.subheadline.of(context),
@@ -73,7 +73,7 @@ class ProxyCard extends ConsumerWidget {
       return SizedBox(
         height: measure.textHeight(AppTextStyle.subheadline) * 2,
         child: EmojiText(
-          proxy.name,
+          name,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: AppTextStyle.subheadline.of(context),
@@ -137,7 +137,10 @@ class ProxyCard extends ConsumerWidget {
       testUrl: testUrl,
       alignment: isLoose ? Alignment.centerLeft : Alignment.centerRight,
     );
-    final proxyNameText = _buildProxyNameText(context);
+    final displayName = GroupTypeExtension.getGroupType(proxy.type) == null
+        ? ref.watch(importedProxyDisplayNameProvider(proxy.name))
+        : proxy.name;
+    final proxyNameText = _buildProxyNameText(context, displayName);
     final typeStyle = AppTextStyle.footnote
         .of(context)
         .copyWith(
@@ -246,8 +249,11 @@ class _ProxyDesc extends ConsumerWidget {
             ).select((state) => state.proxyName),
           )
         : proxy.name;
+    final label = nodeName == proxy.name
+        ? proxy.type
+        : '${proxy.type}(${ref.watch(importedProxyDisplayNameProvider(nodeName))})';
     return EmojiText(
-      nodeName == proxy.name ? proxy.type : '${proxy.type}($nodeName)',
+      label,
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: style,

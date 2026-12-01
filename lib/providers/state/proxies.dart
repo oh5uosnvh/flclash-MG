@@ -1,5 +1,38 @@
 part of '../state.dart';
 
+final importedRegionMappingProvider = FutureProvider<ManagedRegionMapping?>((
+  ref,
+) async {
+  final (aliases, flags) = await (
+    preferences.getManagedSetting('regions'),
+    preferences.getManagedSetting('flags'),
+  ).wait;
+  if (aliases == null && flags == null) return ManagedRegionMapping.defaults;
+  try {
+    return ManagedRegionMapping.parse(
+      regionAliasesYaml: aliases ?? defaultManagedProfileRegionAliasesYaml,
+      regionFlagsYaml: flags ?? defaultManagedProfileRegionFlagsYaml,
+    );
+  } on FormatException {
+    return null;
+  }
+});
+
+final importedProxyDisplayNameProvider = Provider.autoDispose
+    .family<String, String>((ref, name) {
+      final type = ref.watch(
+        currentProfileProvider.select((profile) => profile?.type),
+      );
+      if (type != ProfileType.file && type != ProfileType.url) return name;
+      if (name.isEmpty || reservedCustomProxyNames.contains(name)) return name;
+      final isGroup = ref.watch(
+        groupsProvider.select((groups) => groups.getGroup(name) != null),
+      );
+      if (isGroup) return name;
+      final mapping = ref.watch(importedRegionMappingProvider).value;
+      return mapping?.addMissingFlag(name) ?? name;
+    });
+
 @riverpod
 GroupsState currentGroupsState(Ref ref) {
   final mode = ref.watch(
