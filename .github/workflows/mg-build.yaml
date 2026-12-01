@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - 'rs-mg/*'
+    tags:
+      - 'v0.9.5-rs.mg.*'
 
 permissions:
   contents: read
@@ -138,8 +140,10 @@ jobs:
       - name: Resolve locked Dart dependencies and check build plans
         run: |
           flutter pub get --enforce-lockfile
-          dart tool/package.dart android --mg --arch arm64 --targets apk --build-number "$GITHUB_RUN_NUMBER" --dry-run
-          dart tool/package.dart windows --mg --arch amd64 --targets zip --build-number "$GITHUB_RUN_NUMBER" --dry-run
+          release_args=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then release_args=(--env stable --tag "$GITHUB_REF_NAME"); fi
+          dart tool/package.dart android --mg --arch arm64 --targets apk --build-number "$GITHUB_RUN_NUMBER" "${release_args[@]}" --dry-run
+          dart tool/package.dart windows --mg --arch amd64 --targets zip --build-number "$GITHUB_RUN_NUMBER" "${release_args[@]}" --dry-run
       - name: Test MG import, connection settings, profile cards, and delay scheduling
         if: runner.os == 'Linux'
         run: |
@@ -157,10 +161,11 @@ jobs:
       - name: Build and verify Android APK
         if: runner.os == 'Linux'
         env:
-          MG_ANDROID_KEYSTORE_BASE64: ${{ secrets.KEYSTORE }}
-          MG_ANDROID_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          MG_ANDROID_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          MG_ANDROID_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          MG_ANDROID_KEYSTORE_BASE64: ${{ github.ref_type == 'tag' && secrets.MG_RELEASE_KEYSTORE || '' }}
+          MG_ANDROID_KEY_ALIAS: ${{ github.ref_type == 'tag' && 'flclash-rs-mg' || '' }}
+          MG_ANDROID_STORE_PASSWORD: ${{ github.ref_type == 'tag' && secrets.MG_RELEASE_STORE_PASSWORD || '' }}
+          MG_ANDROID_KEY_PASSWORD: ${{ github.ref_type == 'tag' && secrets.MG_RELEASE_STORE_PASSWORD || '' }}
+          MG_ANDROID_RELEASE_CERT: ${{ vars.MG_ANDROID_RELEASE_CERT }}
           MG_CONCORD_PIN: ${{ steps.core.outputs.concord_pin }}
           MG_PRISM_PIN: ${{ steps.core.outputs.prism_pin }}
           MG_TESTED_TREE: ${{ needs.native.outputs.patched_tree }}
@@ -172,7 +177,9 @@ jobs:
           MG_PRISM_PIN: ${{ steps.core.outputs.prism_pin }}
           MG_TESTED_TREE: ${{ needs.native.outputs.patched_tree }}
         run: |
-          dart tool/package.dart windows --mg --arch amd64 --targets zip --build-number "$GITHUB_RUN_NUMBER"
+          release_args=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then release_args=(--env stable --tag "$GITHUB_REF_NAME"); fi
+          dart tool/package.dart windows --mg --arch amd64 --targets zip --build-number "$GITHUB_RUN_NUMBER" "${release_args[@]}"
           python .github/scripts/verify-mg-package.py windows-x64
       - name: Upload validated private artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -182,3 +189,26 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+  publish:
+    name: Publish stable MG release
+    if: github.repository == 'oh5uosnvh/flclash-MG' && github.event.repository.private && github.ref_type == 'tag'
+    needs: [native, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout the release source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Download validated private artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: FlClash-MG-*-${{ github.run_number }}-${{ github.run_attempt }}
+          path: release-input
+      - name: Publish verified packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/publish-mg-release.sh

@@ -270,6 +270,11 @@ Future<int> _package(ArgResults results) async {
     throw const PackageError('--build-number is only supported with --mg');
   }
   final mgNumber = mg ? mgBuildNumber(suppliedNumber) : null;
+  if (mg && (results['tag'] != null) != (env == 'stable')) {
+    throw const PackageError(
+      'MG release tags and --env stable must be used together',
+    );
+  }
   final targets = (results['targets'] as List<String>).isEmpty
       ? defaultTargets[os]!
       : results['targets'] as List<String>;

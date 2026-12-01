@@ -195,6 +195,15 @@ def main():
     form = None if android else 'portable'
     suffix = 'apk' if android else 'portable.zip'
     label = f'{base}-rs.mg.{build}.{commit[:8]}'
+    channel = 'pre'
+    if os.environ.get('GITHUB_REF_TYPE') == 'tag':
+        tag = os.environ['GITHUB_REF_NAME']
+        require(re.fullmatch(rf'v{re.escape(base)}-rs\.mg\.[1-9][0-9]*', tag),
+                'invalid MG release tag')
+        require(not android or (len(args) == 2 and args[0] == 'release'),
+                'stable MG APK requires release signing')
+        label = tag[1:]
+        channel = 'stable'
     filename = f'FlClash-{label}-{platform}-{arch}-{suffix}' if form else f'FlClash-{label}-{platform}-{arch}.apk'
     sums = f'FlClash-{label}-SHA256SUMS'
     require({p.name for p in DIST.iterdir()} == {filename, sums, 'manifest.json'}, 'unexpected files in dist')
@@ -203,7 +212,7 @@ def main():
     metadata = json.loads((DIST / 'manifest.json').read_text(encoding='utf-8'))
     require(metadata == {'checksums': sums, 'artifacts': [{
         'name': filename, 'sha256': verified_hash, 'size': path.stat().st_size, 'line': 'rs',
-        'version': label, 'channel': 'pre', 'os': platform, 'arch': arch, 'form': form, 'commit': commit,
+        'version': label, 'channel': channel, 'os': platform, 'arch': arch, 'form': form, 'commit': commit,
     }]}, 'packager manifest does not describe this artifact')
     require((DIST / sums).read_text(encoding='utf-8') == f'{verified_hash}  {filename}\n', 'incorrect SHA256SUMS')
     with zipfile.ZipFile(path) as archive:

@@ -58,12 +58,18 @@ Future<ResolvedVersion> resolveVersion(
   ], workingDirectory: root);
   final line = detectReleaseLine(root);
   if (mgNumber != null) {
-    if (line != ReleaseLine.rs || tag != null) {
-      throw const PackageError(
-        'MG packages require Concord and no release tag',
-      );
+    if (line != ReleaseLine.rs) {
+      throw const PackageError('MG packages require Concord');
     }
     final base = pubspecVersionOf(root).split('+').first;
+    if (tag != null) {
+      final prefix = 'v$base-rs.mg.';
+      if (!tag.startsWith(prefix) ||
+          !RegExp(r'^[1-9][0-9]*$').hasMatch(tag.substring(prefix.length))) {
+        throw PackageError('MG release tag must match $prefix<number>');
+      }
+      return (version: releaseVersionOfTag(tag), commit: commit, tag: tag);
+    }
     return (
       version: '$base-rs.mg.$mgNumber.${commit.substring(0, 8)}',
       commit: commit,
