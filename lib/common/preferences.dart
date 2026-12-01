@@ -148,6 +148,16 @@ class Preferences {
     return preferences?.setString(configKey, json.encode(config)) ?? false;
   }
 
+  Future<String?> getManagedSetting(String key) async {
+    final store = await _store.value;
+    return store?.getString('managedProfile.$key');
+  }
+
+  Future<bool> setManagedSetting(String key, String text) async {
+    final store = await _store.value;
+    return await store?.setString('managedProfile.$key', text) ?? false;
+  }
+
   Future<SystemDnsRecord?> getSystemDnsRecord() async {
     try {
       final sharedPreferencesIns = await _store.value;

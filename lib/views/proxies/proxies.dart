@@ -1,11 +1,16 @@
+import 'dart:async';
+
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/ui/scroll_title.dart';
+import 'package:fl_clash/views/config/managed_templates.dart';
+import 'package:fl_clash/views/managed_profile_labels.dart';
 import 'package:fl_clash/views/proxies/list.dart';
 import 'package:fl_clash/widgets/widgets.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -29,6 +34,95 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
   // group or its delay test leaves the page alone.
   late final _tabView = ProxiesTabView(key: _proxiesTabKey);
   bool _isTab = false;
+  bool _managedBusy = false;
+
+  Future<void> _importManagedNodes({
+    required int? profileId,
+    required bool fromFile,
+  }) async {
+    if (!mounted || _managedBusy) return;
+    final labels = ManagedProfileLabels(context);
+    final appLocalizations = context.appLocalizations;
+    final action = ref.read(profilesActionProvider.notifier);
+    setState(() => _managedBusy = true);
+    try {
+      final String? text;
+      try {
+        text = fromFile
+            ? await pickManagedTextFile()
+            : (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+      } catch (error) {
+        dialogs.showBanner(switch (error) {
+          ManagedFileIssue.tooLarge => labels.fileTooLarge,
+          _ => fromFile ? labels.fileReadFailed : labels.importFailed,
+        }, level: BannerLevel.error);
+        return;
+      }
+      if (!mounted || (fromFile && text == null)) return;
+      if (text == null || text.trim().isEmpty) {
+        dialogs.showBanner(labels.importEmpty, level: BannerLevel.warning);
+        return;
+      }
+      final ({int imported, int skipped}) result;
+      if (profileId == null) {
+        final confirmed = await dialogs.showMessage(
+          context: context,
+          title: labels.createProfile,
+          message: TextSpan(text: labels.importNeedsManaged),
+          confirmText: appLocalizations.create,
+        );
+        if (!mounted || confirmed != true) return;
+        result = await action.createManagedProfileWithNodes(
+          appLocalizations.unnamed,
+          text,
+        );
+      } else {
+        result = await action.importManagedNodes(profileId, text);
+      }
+      dialogs.showBanner(
+        labels.importCounts(result.imported, result.skipped),
+        level: BannerLevel.success,
+      );
+    } catch (_) {
+      dialogs.showBanner(labels.importFailed, level: BannerLevel.error);
+    } finally {
+      if (mounted) setState(() => _managedBusy = false);
+    }
+  }
+
+  Future<void> _deleteManagedTimeouts(Profile profile) async {
+    if (!mounted || _managedBusy || !profile.isManaged) return;
+    final labels = ManagedProfileLabels(context);
+    final appLocalizations = context.appLocalizations;
+    final action = ref.read(profilesActionProvider.notifier);
+    final targetId = profile.id;
+    setState(() => _managedBusy = true);
+    try {
+      final confirmedNames = await action.previewManagedTimeouts(targetId);
+      final count = confirmedNames.length;
+      if (!mounted) return;
+      if (count == 0) {
+        dialogs.showBanner(labels.noTimeouts);
+        return;
+      }
+      final confirmed = await dialogs.showMessage(
+        context: context,
+        title: labels.deleteTimeouts,
+        message: TextSpan(
+          text: labels.confirmDeleteTimeouts(profile.realLabel, count),
+        ),
+        destructive: true,
+        confirmText: appLocalizations.delete,
+      );
+      if (!mounted || confirmed != true) return;
+      await action.deleteManagedTimeouts(targetId, confirmedNames);
+      dialogs.showBanner(labels.deleteComplete, level: BannerLevel.success);
+    } catch (_) {
+      dialogs.showBanner(labels.deleteFailed, level: BannerLevel.error);
+    } finally {
+      if (mounted) setState(() => _managedBusy = false);
+    }
+  }
 
   void _updateStyle(
     ProxiesStyleProps Function(ProxiesStyleProps state) update,
@@ -39,8 +133,12 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
   List<PopupMenuItem> _buildMenuItems(
     BuildContext context,
     ProxiesStyleProps style,
+    Profile? profile,
   ) {
     final appLocalizations = context.appLocalizations;
+    final labels = ManagedProfileLabels(context);
+    final managedProfile = profile?.isManaged == true ? profile : null;
+    final managedId = managedProfile?.id;
     return [
       _optionsMenuItem(
         glyph: AppGlyphs.appsList,
@@ -102,6 +200,25 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
               _updateStyle((state) => state.copyWith(iconStyle: iconStyle)),
         ),
       PopupMenuItem(
+        glyph: AppGlyphs.paste,
+        label: labels.importClipboard,
+        section: const PopupMenuSection(),
+        onPressed: _managedBusy
+            ? null
+            : () => unawaited(
+                _importManagedNodes(profileId: managedId, fromFile: false),
+              ),
+      ),
+      PopupMenuItem(
+        glyph: AppGlyphs.importFile,
+        label: labels.importFile,
+        onPressed: _managedBusy
+            ? null
+            : () => unawaited(
+                _importManagedNodes(profileId: managedId, fromFile: true),
+              ),
+      ),
+      PopupMenuItem(
         glyph: AppGlyphs.eyeOff,
         label: appLocalizations.hideTimeoutProxies,
         checked: style.hideTimeoutProxies,
@@ -111,6 +228,15 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
               state.copyWith(hideTimeoutProxies: !state.hideTimeoutProxies),
         ),
       ),
+      if (managedProfile != null)
+        PopupMenuItem(
+          danger: true,
+          glyph: AppGlyphs.delete,
+          label: labels.deleteTimeouts,
+          onPressed: _managedBusy
+              ? null
+              : () => unawaited(_deleteManagedTimeouts(managedProfile)),
+        ),
     ];
   }
 
@@ -156,6 +282,7 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
     final style = ref.watch(proxiesStyleSettingProvider);
     final isLoading = ref.watch(loadingProvider(LoadingTag.proxies));
     final picker = widget.picker;
+    final profile = picker ? null : ref.watch(currentProfileProvider);
     final primaryAction = _buildPrimaryAction();
     return Scaffold(
       isLoading: isLoading,
@@ -172,7 +299,7 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
             tooltip: context.appLocalizations.scrollToSelected,
           ),
       ],
-      menuItems: picker ? const [] : _buildMenuItems(context, style),
+      menuItems: picker ? const [] : _buildMenuItems(context, style, profile),
       title: context.appLocalizations.proxies,
       titleWidget: style.type == ProxiesType.tab
           ? ScrollTitle(

@@ -6,6 +6,7 @@ import 'package:fl_clash/pages/scan.dart';
 import 'package:fl_clash/plugins/app.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
+import 'package:fl_clash/views/managed_profile_labels.dart';
 import 'package:fl_clash/views/profiles/custom/custom.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/widgets.dart';
@@ -124,9 +125,35 @@ class AddProfileMenu extends ConsumerWidget {
     );
   }
 
+  Future<void> _toAddManaged(BuildContext context, WidgetRef ref) async {
+    if (!context.mounted) return;
+    final labels = ManagedProfileLabels(context);
+    final appLocalizations = context.appLocalizations;
+    final action = ref.read(profilesActionProvider.notifier);
+    final label = await dialogs.showCommonDialog<String>(
+      context: context,
+      child: InputDialog(
+        title: labels.createProfile,
+        value: '',
+        labelText: appLocalizations.name,
+        maxLength: TextInputLimits.name,
+        validator: (text) => text?.trim().isNotEmpty == true
+            ? null
+            : appLocalizations.emptyTip(appLocalizations.name),
+      ),
+    );
+    if (label == null || !context.mounted) return;
+    try {
+      await action.createManagedProfile(label.trim());
+    } catch (_) {
+      dialogs.showBanner(labels.createFailed, level: BannerLevel.error);
+    }
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final appLocalizations = context.appLocalizations;
+    final labels = ManagedProfileLabels(context);
     return PopupAnchor(
       targetBuilder: builder,
       popupBuilder: (_) => PopupMenu(
@@ -157,6 +184,11 @@ class AddProfileMenu extends ConsumerWidget {
             glyph: AppGlyphs.customize,
             label: appLocalizations.customProfile,
             onPressed: () => _toAddCustom(context, ref),
+          ),
+          PopupMenuItem(
+            glyph: AppGlyphs.add,
+            label: labels.createProfile,
+            onPressed: () => unawaited(_toAddManaged(context, ref)),
           ),
         ],
       ),

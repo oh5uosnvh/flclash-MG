@@ -8,7 +8,9 @@ import 'package:fl_clash/views/about.dart';
 import 'package:fl_clash/views/access.dart';
 import 'package:fl_clash/views/backup_and_restore.dart';
 import 'package:fl_clash/views/config/general.dart';
+import 'package:fl_clash/views/config/managed_templates.dart';
 import 'package:fl_clash/views/hotkey.dart';
+import 'package:fl_clash/views/managed_profile_labels.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -71,6 +73,11 @@ class _ToolViewState extends ConsumerState<ToolsView> {
         const _BackupItem(),
         const _AdvancedConfigItem(),
         const _GeneralItem(),
+        ListItem.open(
+          leading: const GlyphIcon(AppGlyphs.profiles),
+          title: Text(ManagedProfileLabels(context).builtInTemplates),
+          widget: const ManagedTemplatesView(),
+        ),
       ],
     );
   }

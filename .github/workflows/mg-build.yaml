@@ -152,6 +152,8 @@ jobs:
           trap 'cp "$original" pubspec.yaml; rm -f "$original"' EXIT
           yq -i '.hooks.user_defines.setup.build_assets = false | .hooks.user_defines.rust_api.build_assets = false' pubspec.yaml
           flutter test --no-pub \
+            test/common/managed_node_input_test.dart \
+            test/common/managed_profile_test.dart \
             test/common/task_general_override_test.dart \
             test/models/config_test.dart \
             test/providers/custom_import_test.dart \

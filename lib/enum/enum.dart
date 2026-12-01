@@ -196,7 +196,7 @@ enum AccessControlMode { acceptSelected, rejectSelected }
 
 enum AccessSortType { none, name, time }
 
-enum ProfileType { file, url, custom }
+enum ProfileType { file, url, custom, managed }
 
 enum ResultType {
   @JsonValue(0)

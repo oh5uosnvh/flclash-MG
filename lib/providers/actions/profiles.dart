@@ -4,6 +4,9 @@ part of '../action.dart';
 class ProfilesAction extends _$ProfilesAction {
   CoreController get _core => ref.read(coreHandlerProvider);
 
+  final _managedWrites = SerialTaskScheduler();
+  Ref get _managedRef => ref;
+
   @override
   void build() {}
 
