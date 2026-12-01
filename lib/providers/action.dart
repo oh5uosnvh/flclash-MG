@@ -8,6 +8,7 @@ import 'package:fl_clash/common/app_data.dart';
 import 'package:fl_clash/common/boot_guard.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/common/macos_update.dart';
+import 'package:fl_clash/common/managed_conversion_script.dart';
 import 'package:fl_clash/common/managed_node_input.dart';
 import 'package:fl_clash/common/managed_profile.dart';
 import 'package:fl_clash/common/mitm_module_file.dart';

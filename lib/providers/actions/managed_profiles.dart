@@ -5,6 +5,7 @@ const _managedDefaults = {
   'regions': defaultManagedProfileRegionAliasesYaml,
   'flags': defaultManagedProfileRegionFlagsYaml,
   'sort': defaultManagedProfileRegionSortOrderYaml,
+  'script': defaultManagedConversionScriptYaml,
 };
 
 ManagedProfileSettings _managedSettings(Map<String, String> values) =>
@@ -30,15 +31,19 @@ extension ManagedProfilesAction on ProfilesAction {
       _managedWrites.run(() async {
         if (!_managedDefaults.containsKey(key)) throw ArgumentError.value(key);
         _requireManagedSize(text);
-        final values = await _readManagedSettings();
         final value = text.trim().isEmpty ? _managedDefaults[key]! : text;
-        values[key] = value;
-        final settings = _managedSettings(values);
-        settings.validate();
-        if (key == 'template') {
-          await _validateManagedYaml(
-            buildManagedProfileYaml(settings: settings),
-          );
+        if (key == 'script') {
+          parseManagedConversionScript(value);
+        } else {
+          final values = await _readManagedSettings();
+          values[key] = value;
+          final settings = _managedSettings(values);
+          settings.validate();
+          if (key == 'template') {
+            await _validateManagedYaml(
+              buildManagedProfileYaml(settings: settings),
+            );
+          }
         }
         if (!await preferences.setManagedSetting(key, value)) {
           throw const FormatException('Could not save template settings.');
@@ -104,10 +109,13 @@ extension ManagedProfilesAction on ProfilesAction {
 
   Future<ManagedNodeInput> _parseManagedNodes(String text) async {
     _requireManagedSize(text);
+    final script = parseManagedConversionScript(
+      await readManagedSetting('script'),
+    );
     final input = await readManagedNodeInput(text, (link) async {
       final decoded = await _core.decodeShareLinks([link]);
       return decoded.single;
-    });
+    }, script: script);
     final valid = <Map<String, dynamic>>[];
     var skipped = input.skipped;
     for (var offset = 0; offset < input.nodes.length; offset += 64) {

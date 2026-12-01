@@ -13,6 +13,7 @@ class ManagedProfileLabels {
   String get regions => _zh ? '地区映射' : 'Region mapping';
   String get flags => _zh ? '旗帜映射' : 'Flag mapping';
   String get sort => _zh ? '自定义排序' : 'Custom sort order';
+  String get conversionScript => _zh ? '转换脚本' : 'Conversion script';
   String get chooseYaml => _zh ? '选择 YAML 文件' : 'Choose YAML file';
   String get yamlOnly =>
       _zh ? '请选择 .yaml 或 .yml 文件。' : 'Choose a .yaml or .yml file.';

@@ -236,14 +236,14 @@ rules: [MATCH,DIRECT]
         )
         .replaceAll('=', '');
     final input = await readManagedNodeInput('''
-    trojan://sample@node.example:443?_clash_opts=$envelope#override
+    trojan://sample@node.example:443?_clash_opts=$envelope#%F0%9F%87%AD%F0%9F%87%B0%20override
     vless://$_uuid@node.example:443?_clash_opts=$envelope
     trojan://sample@node.example:443?_clash_opts=YQ
     trojan://sample@node.example:443?_clash_opts=$envelope&_clash_opts=$envelope
 ''', _unexpected);
     expect(input.skipped, 3);
     expect(input.nodes.single, {
-      'name': 'override',
+      'name': '🇭🇰 override',
       'type': 'trojan',
       'server': 'node.example',
       'port': 443,
@@ -251,6 +251,47 @@ rules: [MATCH,DIRECT]
       'mpw': 'fixture',
       'smux': {'enabled': false},
     });
+  });
+
+  test('Blackstone decodes only the fragment component once', () async {
+    const name = '🇵🇱波兰 + 100% %2F';
+    final fragment = Uri.encodeComponent(name).replaceAll('%2B', '+');
+    final input = await readManagedNodeInput(
+      'xhttp://node.example:443?gateway=edge.example%3A1443'
+      '&password=fixture%2523&sess=a%2Bb&auth=c%2523'
+      '&path=%2Fedge%252Froute#$fragment',
+      _unexpected,
+    );
+    expect(input.skipped, 0);
+    expect(input.nodes.single, {
+      'name': name,
+      'type': 'xhttp',
+      'server': 'node.example',
+      'port': 443,
+      'gateway': 'edge.example:1443',
+      'password': 'fixture%23',
+      'sess': 'a+b',
+      'auth': 'c%23',
+      'xhttp-opts': {'path': '/edge%2Froute'},
+    });
+  });
+
+  test('local URI labels preserve malformed escapes and plain data', () async {
+    final input = await readManagedNodeInput('''
+heysocks://node.example:443#🇭🇰香港
+xhttp://node.example:443#bad%FF
+xhttp://node.example:443#bad%0A
+''', _unexpected);
+    expect(input.skipped, 0);
+    expect(input.nodes.map((node) => node['name']), [
+      '🇭🇰香港',
+      'bad%FF',
+      'bad%0A',
+    ]);
+    final structured = await readManagedNodeInput('''
+- {name: 'literal%20text', type: http, server: node.example, port: 443}
+''', _unexpected);
+    expect(structured.nodes.single['name'], 'literal%20text');
   });
 
   test('Ninja envelope preserves all transport and Pass fields', () async {

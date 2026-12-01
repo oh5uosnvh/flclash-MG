@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:fl_clash/common/managed_conversion_script.dart';
 import 'package:yaml/yaml.dart';
 
 typedef _Node = Map<String, dynamic>;
@@ -15,12 +16,19 @@ class ManagedNodeInput {
 /// time so a native parse failure can be counted without discarding other lines.
 Future<ManagedNodeInput> readManagedNodeInput(
   String text,
-  Future<List<Map<String, dynamic>>> Function(String contents) convertNative,
-) async {
-  final reader = _InputReader(convertNative);
+  Future<List<Map<String, dynamic>>> Function(String contents) convertNative, {
+  ManagedConversionScript script = ManagedConversionScript.empty,
+}) async {
+  final reader = _InputReader(convertNative, script);
   await reader.readText(text, 0);
   return ManagedNodeInput(nodes: reader.nodes, skipped: reader.skipped);
 }
+
+ManagedConversionScript parseManagedConversionScript(String text) =>
+    ManagedConversionScript.parse(
+      text,
+      supportedSchemes: {..._nativeSchemes, 'xhttp', 'heysocks'},
+    );
 
 const _maxWrappers = 8;
 const _wrapperKeys = {
@@ -98,9 +106,10 @@ Object? _document(String text) {
 }
 
 class _InputReader {
-  _InputReader(this.convertNative);
+  _InputReader(this.convertNative, this.script);
 
   final Future<List<_Node>> Function(String contents) convertNative;
+  final ManagedConversionScript script;
   final nodes = <_Node>[];
   int skipped = 0;
 
@@ -190,8 +199,9 @@ class _InputReader {
   }
 
   void addNode(_Node? node) {
-    if (node != null && _validNode(node)) {
-      nodes.add(node);
+    final transformed = node == null ? null : script.apply(node);
+    if (transformed != null && _validNode(transformed)) {
+      nodes.add(transformed);
     } else {
       skipped++;
     }
@@ -203,12 +213,16 @@ class _InputReader {
         skipped++;
         return;
       }
-      final scheme = _linkPrefix.firstMatch(line)?[1]?.toLowerCase();
-      if (scheme == null) {
+      final incoming = _linkPrefix.firstMatch(line)?[1]?.toLowerCase();
+      if (incoming == null) {
         addNode(_quantumult(line));
         return;
       }
-      final link = scheme == 'vless' ? _escapeX365Marker(line) : line;
+      final scheme = script.linkAliases[incoming] ?? incoming;
+      final rewritten = scheme == incoming
+          ? line
+          : '$scheme${line.substring(incoming.length)}';
+      final link = scheme == 'vless' ? _escapeX365Marker(rewritten) : rewritten;
       final uri = Uri.tryParse(link);
       final query = uri?.queryParametersAll;
       final envelope = query?['_clash_opts'];
@@ -415,6 +429,17 @@ String _escapeX365Marker(String line) {
   return line.replaceRange(marker, marker + 1, '%23');
 }
 
+String? _fragmentName(Uri uri) {
+  final fragment = uri.fragment;
+  String name;
+  try {
+    name = Uri.decodeComponent(fragment);
+  } on FormatException {
+    return _nonempty(fragment);
+  }
+  return _nonempty(_controls.hasMatch(name) ? fragment : name);
+}
+
 _Node? _privateNode(String scheme, Uri uri, List<String> values) {
   if (!const {
         'xhttp',
@@ -445,7 +470,7 @@ _Node? _privateNode(String scheme, Uri uri, List<String> values) {
               false))) {
     return null;
   }
-  if (uri.fragment.trim().isNotEmpty) node!['name'] = uri.fragment;
+  if (_fragmentName(uri) case final String name) node!['name'] = name;
   return node;
 }
 
@@ -499,7 +524,7 @@ _Node? _blackstoneUri(Uri uri) {
   }
   return {
     'type': 'xhttp',
-    'name': uri.fragment.isEmpty ? '${uri.host}:${uri.port}' : uri.fragment,
+    'name': _fragmentName(uri) ?? '${uri.host}:${uri.port}',
     'server': uri.host,
     'port': uri.port,
     if (hey)

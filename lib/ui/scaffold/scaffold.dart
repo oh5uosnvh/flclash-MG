@@ -54,6 +54,7 @@ class Scaffold extends StatefulWidget {
   /// buttons, as [primaryAction] and [menuItems] are; [actions] never fold.
   final List<IconButtonData> iconActions;
   final List<PopupMenuItem> menuItems;
+  final int? overflowMenuMaxVisibleItems;
 
   /// Answers a form: last in the bar, and in a form sheet the filled default
   /// at its foot beside cancel, where SwiftUI sets one on macOS.
@@ -101,6 +102,7 @@ class Scaffold extends StatefulWidget {
     this.primaryAction,
     this.iconActions = const [],
     this.menuItems = const [],
+    this.overflowMenuMaxVisibleItems,
     this.confirmationAction,
     this.keywords,
     this.keywordsCaption,
@@ -652,7 +654,12 @@ class ScaffoldState extends State<Scaffold>
       ...selection.build(),
       for (final action in widgets) ElasticPress(child: action),
       if (fold.overflow.isNotEmpty)
-        ElasticPress(child: _OverflowMenuButton(items: fold.overflow)),
+        ElasticPress(
+          child: _OverflowMenuButton(
+            items: fold.overflow,
+            maxVisibleItems: widget.overflowMenuMaxVisibleItems,
+          ),
+        ),
     ];
     if (lead != null) {
       actions.first = KeyedSubtree(

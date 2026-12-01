@@ -18,6 +18,7 @@ import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/views/about.dart';
 import 'package:fl_clash/views/config/rules.dart';
 import 'package:fl_clash/views/config/scripts.dart';
+import 'package:fl_clash/views/managed_profile_labels.dart';
 import 'package:fl_clash/views/profiles/extend/added_rules.dart';
 import 'package:fl_clash/views/proxies/proxies.dart';
 import 'package:fl_clash/widgets/widgets.dart';
@@ -242,6 +243,89 @@ void main() {
     );
     expect(find.byType(PopupMenu), findsNothing);
   });
+
+  for (final (height, managed) in [
+    (780.0, false),
+    (420.0, false),
+    (420.0, true),
+  ]) {
+    testWidgets(
+      'proxy overflow keeps its timeout actions reachable ($height, managed: $managed)',
+      (tester) async {
+        final container = _containerFor(
+          tester,
+          size: Size(400, height),
+          profiles: [
+            Profile(
+              id: 1,
+              autoUpdateDuration: Duration.zero,
+              type: managed ? ProfileType.managed : ProfileType.file,
+              currentGroupName: 'Selector',
+            ),
+          ],
+          overrides: [
+            currentProfileIdProvider.overrideWithBuild((_, _) => 1),
+            currentGroupsStateProvider.overrideWithValue(
+              const GroupsState(
+                value: [Group(name: 'Selector', type: GroupType.Selector)],
+              ),
+            ),
+            proxiesStyleSettingProvider.overrideWithBuild(
+              (_, _) => const ProxiesStyleProps(type: ProxiesType.tab),
+            ),
+          ],
+        );
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const TestApp(locale: Locale('zh'), child: ProxiesView()),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final labels = ManagedProfileLabels(
+          tester.element(find.byType(ProxiesView)),
+        );
+        await openProxiesMenu(tester);
+        final hide = inMenu(find.text('隐藏超时代理'));
+        final delete = inMenu(find.text(labels.deleteTimeouts));
+        expect(delete, managed ? findsOneWidget : findsNothing);
+        final scrollable = inMenu(find.byType(Scrollable));
+        final position = tester.state<ScrollableState>(scrollable).position;
+        final card = inMenu(find.byType(PopupMenuCard));
+        final viewport = inMenu(find.byType(SingleChildScrollView));
+        expect(
+          tester.getTopLeft(viewport).dy - tester.getTopLeft(card).dy,
+          closeTo(
+            tester.getBottomLeft(card).dy - tester.getBottomLeft(viewport).dy,
+            0.1,
+          ),
+        );
+        if (height == 420) {
+          expect(position.maxScrollExtent, greaterThan(0));
+          await tester.drag(viewport, const Offset(0, -200));
+          await tester.pumpAndSettle();
+        } else {
+          expect(position.maxScrollExtent, 0);
+        }
+        final clipboard = inMenu(find.text(labels.importClipboard));
+        final file = inMenu(find.text(labels.importFile));
+        expect(
+          tester.getCenter(clipboard).dy,
+          lessThan(tester.getCenter(file).dy),
+        );
+        expect(tester.getCenter(file).dy, lessThan(tester.getCenter(hide).dy));
+        expect(hide.hitTestable(), findsOneWidget);
+        if (managed) expect(delete.hitTestable(), findsOneWidget);
+        await tester.tap(hide);
+        await tester.pumpAndSettle();
+        expect(
+          container.read(proxiesStyleSettingProvider).hideTimeoutProxies,
+          isTrue,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 
   testWidgets('about view renders version and link sections', (tester) async {
     final container = _containerFor(tester);

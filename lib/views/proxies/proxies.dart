@@ -300,6 +300,7 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
           ),
       ],
       menuItems: picker ? const [] : _buildMenuItems(context, style, profile),
+      overflowMenuMaxVisibleItems: 12,
       title: context.appLocalizations.proxies,
       titleWidget: style.type == ProxiesType.tab
           ? ScrollTitle(

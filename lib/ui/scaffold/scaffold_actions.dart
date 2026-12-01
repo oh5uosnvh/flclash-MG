@@ -109,9 +109,10 @@ class _SelectionButtons {
 }
 
 class _OverflowMenuButton extends StatelessWidget {
-  const _OverflowMenuButton({required this.items});
+  const _OverflowMenuButton({required this.items, this.maxVisibleItems});
 
   final List<PopupMenuItem> items;
+  final int? maxVisibleItems;
 
   @override
   Widget build(BuildContext context) {
@@ -121,7 +122,8 @@ class _OverflowMenuButton extends StatelessWidget {
         onPressed: open,
         icon: const BarItemGlyph(child: GlyphIcon(Glyphs.more)),
       ),
-      popupBuilder: (_) => PopupMenu(items: items),
+      popupBuilder: (_) =>
+          PopupMenu(items: items, maxVisibleItems: maxVisibleItems),
     );
   }
 }

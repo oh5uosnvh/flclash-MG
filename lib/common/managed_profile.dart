@@ -1,5 +1,15 @@
+import 'package:fl_clash/common/managed_region_data.dart';
+import 'package:fl_clash/common/managed_template_defaults.dart';
 import 'package:fl_clash/common/yaml_writer.dart';
 import 'package:yaml/yaml.dart';
+
+export 'package:fl_clash/common/managed_region_data.dart'
+    show
+        defaultManagedProfileRegionAliasesYaml,
+        defaultManagedProfileRegionFlagsYaml,
+        defaultManagedProfileRegionSortOrderYaml;
+export 'package:fl_clash/common/managed_template_defaults.dart'
+    show defaultManagedProfileTemplateYaml;
 
 typedef ManagedProfileConfig = Map<String, Object?>;
 
@@ -59,136 +69,6 @@ String buildManagedProfileYaml({
   );
 }
 
-const defaultManagedProfileTemplateYaml = '''
-proxy-groups:
-  - name: 🚀 节点选择
-    type: select
-    empty-fallback: REJECT
-rules:
-  - MATCH,🚀 节点选择
-''';
-
-const defaultManagedProfileRegionAliasesYaml = '''
-香港: [香港, HK, HKG, Hong Kong, HongKong, HKBN, 九龙, 九龍, 中环, 中環, 沙田]
-澳门: [澳门, 澳門, MO, MAC, Macau, Macao]
-新加坡: [新加坡, SG, SGP, Singapore, 狮城, 獅城, 樟宜]
-日本: [日本, JP, JPN, Japan, 东京, 東京, 大阪, 名古屋, 福冈, 福岡]
-台湾: [台湾, 臺灣, 台灣, TW, TWN, Taiwan, 台北, 臺北, 高雄, 台中]
-韩国: [韩国, 韓國, KR, KOR, Korea, South Korea, SouthKorea, 首尔, 首爾, 釜山]
-美国: [美国, 美國, US, USA, United States, America, 洛杉矶, 洛杉磯, 纽约, 紐約, 西雅图, 硅谷, 美西]
-英国: [英国, 英國, GB, GBR, UK, United Kingdom, Britain, England, 伦敦, 倫敦]
-法国: [法国, 法國, FR, FRA, France, 巴黎]
-德国: [德国, 德國, DE, DEU, GER, Germany, Deutschland, 法兰克福, 法蘭克福]
-马来西亚: [马来西亚, 馬來西亞, MY, MYS, Malaysia, 吉隆坡]
-泰国: [泰国, 泰國, TH, THA, Thailand, 曼谷]
-印度尼西亚: [印度尼西亚, 印度尼西亞, 印尼, ID, IDN, Indonesia, 雅加达]
-越南: [越南, VN, VNM, Vietnam, 河内, 胡志明市]
-菲律宾: [菲律宾, 菲律賓, PH, PHL, Philippines, 马尼拉]
-加拿大: [加拿大, CA, CAN, Canada, 多伦多, 多倫多, 温哥华, 溫哥華]
-墨西哥: [墨西哥, MX, MEX, Mexico]
-巴西: [巴西, BR, BRA, Brazil, Brasil]
-阿根廷: [阿根廷, AR, ARG, Argentina]
-智利: [智利, CL, CHL, Chile]
-荷兰: [荷兰, 荷蘭, NL, NLD, Netherlands, Holland, 阿姆斯特丹]
-瑞士: [瑞士, CH, CHE, Switzerland, 苏黎世]
-瑞典: [瑞典, SE, SWE, Sweden]
-意大利: [意大利, 義大利, IT, ITA, Italy]
-西班牙: [西班牙, ES, ESP, Spain]
-俄罗斯: [俄罗斯, 俄羅斯, RU, RUS, Russia, 莫斯科]
-土耳其: [土耳其, TR, TUR, Turkey, Türkiye, 伊斯坦布尔]
-波兰: [波兰, 波蘭, PL, POL, Poland]
-澳大利亚: [澳大利亚, 澳大利亞, 澳洲, AU, AUS, Australia, 悉尼, 雪梨]
-新西兰: [新西兰, 新西蘭, 紐西蘭, NZ, NZL, New Zealand]
-关岛: [关岛, 關島, GU, GUM, Guam]
-南非: [南非, ZA, ZAF, South Africa]
-埃及: [埃及, EG, EGY, Egypt]
-印度: [印度, IN, IND, India, 孟买, 孟買]
-阿联酋: [阿联酋, 阿聯酋, AE, UAE, United Arab Emirates, 迪拜, 杜拜]
-沙特阿拉伯: [沙特阿拉伯, 沙烏地阿拉伯, 沙特, SA, SAU, Saudi Arabia]
-中国: [中国, 中國, CN, CHN, China, 大陆, 大陸, 北京, 上海, 广州, 廣州, 深圳]
-''';
-
-const defaultManagedProfileRegionFlagsYaml = '''
-香港: 🇭🇰
-澳门: 🇲🇴
-新加坡: 🇸🇬
-日本: 🇯🇵
-台湾: 🇹🇼
-韩国: 🇰🇷
-美国: 🇺🇸
-英国: 🇬🇧
-法国: 🇫🇷
-德国: 🇩🇪
-马来西亚: 🇲🇾
-泰国: 🇹🇭
-印度尼西亚: 🇮🇩
-越南: 🇻🇳
-菲律宾: 🇵🇭
-加拿大: 🇨🇦
-墨西哥: 🇲🇽
-巴西: 🇧🇷
-阿根廷: 🇦🇷
-智利: 🇨🇱
-荷兰: 🇳🇱
-瑞士: 🇨🇭
-瑞典: 🇸🇪
-意大利: 🇮🇹
-西班牙: 🇪🇸
-俄罗斯: 🇷🇺
-土耳其: 🇹🇷
-波兰: 🇵🇱
-澳大利亚: 🇦🇺
-新西兰: 🇳🇿
-关岛: 🇬🇺
-南非: 🇿🇦
-埃及: 🇪🇬
-印度: 🇮🇳
-阿联酋: 🇦🇪
-沙特阿拉伯: 🇸🇦
-中国: 🇨🇳
-''';
-
-const defaultManagedProfileRegionSortOrderYaml = '''
-- 香港
-- 新加坡
-- 日本
-- 台湾
-- 韩国
-- 美国
-- 英国
-- 法国
-- 德国
-- 马来西亚
-- 泰国
-- 印度尼西亚
-- 越南
-- 菲律宾
-- 加拿大
-- 墨西哥
-- 巴西
-- 阿根廷
-- 智利
-- 荷兰
-- 瑞士
-- 瑞典
-- 意大利
-- 西班牙
-- 俄罗斯
-- 土耳其
-- 波兰
-- 澳大利亚
-- 新西兰
-- 关岛
-- 南非
-- 埃及
-- 印度
-- 阿联酋
-- 沙特阿拉伯
-- 澳门
-- 中国
-- 未知
-''';
-
 const _builtins = {
   'DIRECT',
   'REJECT',
@@ -218,6 +98,15 @@ const _namedGroups = {
 const _fallback = 'REJECT';
 const _defaultGroup = '🚀 节点选择';
 const _unknown = '未知';
+const _sharedRegionAliases = {
+  '圣何塞': {'美国', '哥斯达黎加'},
+  '伦敦': {'英国', '加拿大'},
+  '林堡': {'荷兰', '比利时'},
+  '哈密尔顿': {'加拿大', '新西兰'},
+  '纽卡斯尔': {'澳大利亚', '南非'},
+  '圣多明各': {'厄瓜多尔', '多米尼加'},
+  '金斯敦': {'圣文森特', '牙买加'},
+};
 final _flagPattern = RegExp(r'[\u{1F1E6}-\u{1F1FF}]{2}', unicode: true);
 final _countryFlag = RegExp(r'^[\u{1F1E6}-\u{1F1FF}]{2}$', unicode: true);
 final _word = RegExp(r'\p{L}+', unicode: true);
@@ -274,7 +163,7 @@ List<String> _strings(Object? value, String field) => [
 ];
 
 List<ManagedProfileConfig> _maps(ManagedProfileConfig config, String field) => [
-  if (config.containsKey(field))
+  if (config[field] != null)
     for (final item in _list(config[field], field)) _map(item, field),
 ];
 
@@ -307,7 +196,11 @@ final class _ManagedSettings {
           throw const FormatException('Region aliases must contain letters.');
         }
         final existing = aliases.putIfAbsent(key, () => region);
-        if (existing != region) {
+        final shared = _sharedRegionAliases[key];
+        if (existing != region &&
+            !(shared != null &&
+                shared.contains(existing) &&
+                shared.contains(region))) {
           throw const FormatException(
             'A region alias maps to multiple regions.',
           );
@@ -321,7 +214,8 @@ final class _ManagedSettings {
       'region flags',
     ).entries) {
       if (value is! String ||
-          !_countryFlag.hasMatch(value) ||
+          !(_countryFlag.hasMatch(value) ||
+              region == _unknown && value == '🌐') ||
           !usedFlags.add(value)) {
         throw const FormatException('Region flags must be unique flag emoji.');
       }
@@ -430,8 +324,7 @@ Set<String> _groupNames(List<ManagedProfileConfig> groups) {
   return names;
 }
 
-List<String> _members(ManagedProfileConfig group) =>
-    group.containsKey('proxies')
+List<String> _members(ManagedProfileConfig group) => group['proxies'] != null
     ? _strings(group['proxies'], 'group proxies')
     : const [];
 

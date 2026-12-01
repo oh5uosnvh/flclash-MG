@@ -152,6 +152,7 @@ jobs:
           trap 'cp "$original" pubspec.yaml; rm -f "$original"' EXIT
           yq -i '.hooks.user_defines.setup.build_assets = false | .hooks.user_defines.rust_api.build_assets = false' pubspec.yaml
           flutter test --no-pub \
+            test/common/managed_conversion_script_test.dart \
             test/common/managed_node_input_test.dart \
             test/common/managed_profile_test.dart \
             test/common/task_general_override_test.dart \
@@ -159,7 +160,11 @@ jobs:
             test/providers/custom_import_test.dart \
             test/providers/proxies_action_test.dart \
             test/views/general_config_test.dart \
+            test/views/managed_templates_test.dart \
+            test/lint/text_field_suggestions_test.dart \
             test/widgets/profile_focus_test.dart
+          flutter test --no-pub test/widgets/uncovered_views_test.dart \
+            --plain-name 'proxy overflow keeps its timeout actions reachable'
       - name: Build and verify Android APK
         if: runner.os == 'Linux'
         env:

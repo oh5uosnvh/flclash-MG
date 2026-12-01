@@ -46,13 +46,15 @@ enum _ManagedSetting {
   template,
   regions,
   flags,
-  sort;
+  sort,
+  script;
 
   String label(ManagedProfileLabels labels) => switch (this) {
     template => labels.template,
     regions => labels.regions,
     flags => labels.flags,
     sort => labels.sort,
+    script => labels.conversionScript,
   };
 }
 
@@ -186,6 +188,7 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
     if (!_loaded) {
       return Scaffold(
         title: title,
+        header: const SizedBox(height: 8),
         body: Center(
           child: _busy
               ? const ActivityIndicator()
@@ -198,6 +201,7 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
     }
     return FormPage(
       title: title,
+      reserveHeaderSpace: true,
       saving: _busy,
       onSave: () => unawaited(_save()),
       error: _error,
@@ -213,10 +217,9 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
           controller: _controller,
           keyboardType: TextInputType.multiline,
           minLines: 14,
-          maxLines: 14,
+          maxLines: null,
           readOnly: _busy,
           autocorrect: false,
-          enableSuggestions: false,
           smartDashesType: SmartDashesType.disabled,
           smartQuotesType: SmartQuotesType.disabled,
           enableIMEPersonalizedLearning: false,

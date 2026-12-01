@@ -28,12 +28,19 @@ void main() {
   test('defaults validate and produce a usable empty profile', () {
     const ManagedProfileSettings().validate();
     final text = buildManagedProfileYaml();
-    expect(text, startsWith('proxy-groups:\n'));
+    final original = parseManagedProfileYaml(defaultManagedProfileTemplateYaml);
     final config = parseManagedProfileYaml(text);
     expect(config['proxies'], isEmpty);
-    expect(config['rules'], ['MATCH,🚀 节点选择']);
+    expect(_entries(config, 'proxy-groups'), hasLength(16));
+    expect(config['rules'], original['rules']);
+    expect((config['rules'] as List).last, 'MATCH,🐟 漏网之鱼');
+    expect(config['rule-providers'], original['rule-providers']);
+    expect(config['rule-providers'], hasLength(20));
+    expect(config['dns'], original['dns']);
     expect(_group(config, '🚀 节点选择'), containsPair('empty-fallback', 'REJECT'));
     expect(_group(config, '🚀 节点选择')['proxies'], ['REJECT']);
+    expect(_group(config, '📲 Telegram')['proxies'], ['🚀 节点选择']);
+    expect(_group(config, '🎯 全球直连')['proxies'], ['DIRECT']);
   });
 
   test('validates all four YAML settings with field errors', () {
@@ -54,6 +61,60 @@ proxy-groups: [{name: Foo, type: select, filter: '['}]
       expect(settings.validate, throwsFormatException);
     }
   });
+
+  test('keeps the full source data and source sort order', () {
+    final aliases = parseManagedProfileYaml(
+      defaultManagedProfileRegionAliasesYaml,
+    );
+    final flags = parseManagedProfileYaml(defaultManagedProfileRegionFlagsYaml);
+    expect(aliases, hasLength(197));
+    expect(aliases.values.expand((value) => value as List), hasLength(1776));
+    expect(flags, hasLength(198));
+    expect(flags.keys.toSet(), {...aliases.keys, '未知'});
+    expect(flags['未知'], '🌐');
+    expect(aliases['匈牙利'], ['匈牙利', 'HU', 'HUN', 'Hungary', '布达佩斯', 'Budapest']);
+    expect(
+      defaultManagedProfileRegionSortOrderYaml.trim().split('\n'),
+      hasLength(36),
+    );
+    final config = appendManagedProfile(
+      proxies: [
+        _proxy('🇭🇷', 1),
+        _proxy('BUSINESS', 2),
+        _proxy('氹仔07', 3),
+        _proxy('SG', 4),
+        _proxy('HK', 5),
+      ],
+    );
+    expect(_names(config), [
+      '🇭🇰香港',
+      '🇸🇬新加坡',
+      'BUSINESS',
+      '🇭🇷克罗地亚',
+      '🇲🇴澳门 07',
+    ]);
+  });
+
+  test(
+    'resolves shared aliases in source order and prefers longer matches',
+    () {
+      for (final (alias, name) in [
+        ('圣何塞', '🇺🇸美国'),
+        ('伦敦', '🇬🇧英国'),
+        ('林堡', '🇳🇱荷兰'),
+        ('哈密尔顿', '🇨🇦加拿大'),
+        ('纽卡斯尔', '🇦🇺澳大利亚'),
+        ('圣多明各', '🇪🇨厄瓜多尔'),
+        ('金斯敦', '🇻🇨圣文森特'),
+        ('巴布亚新几内亚03', '🇵🇬巴布亚新几内亚 03'),
+        ('刚果(金)7', '🇨🇩刚果(金) 07'),
+      ]) {
+        expect(_names(appendManagedProfile(proxies: [_proxy(alias, 1)])), [
+          name,
+        ]);
+      }
+    },
+  );
 
   test('ten same-region entries get consecutive local names', () {
     final config = appendManagedProfile(
@@ -228,6 +289,35 @@ rules: ["MATCH,Choose"]
     expect(
       () =>
           appendManagedProfile(proxies: [mg, _proxy('HK', 2), _proxy('HK', 3)]),
+      throwsFormatException,
+    );
+  });
+
+  test('appending leaves saved encoded names and exact references intact', () {
+    const legacy = '%F0%9F%87%AD%F0%9F%87%B0%20HK';
+    final current = parseManagedProfileYaml('''
+proxies:
+  - {name: '$legacy', type: ss}
+  - {name: Worker, type: ss, dialer-proxy: '$legacy'}
+proxy-groups:
+  - {name: Main, type: select, proxies: ['$legacy', Worker], default-selected: '$legacy'}
+rules: ['MATCH,$legacy']
+''');
+    final config = appendManagedProfile(
+      current: current,
+      proxies: [_proxy('🇭🇰 HK', 1)],
+    );
+    expect(_names(config), unorderedEquals(['🇭🇰香港', legacy, 'Worker']));
+    expect(_group(config, 'Main')['proxies'], unorderedEquals(_names(config)));
+    expect(_group(config, 'Main')['default-selected'], legacy);
+    final worker = _entries(
+      config,
+      'proxies',
+    ).singleWhere((proxy) => proxy['name'] == 'Worker');
+    expect(worker['dialer-proxy'], legacy);
+    expect(config['rules'], current['rules']);
+    expect(
+      () => removeManagedProfileProxies(current: config, names: [legacy]),
       throwsFormatException,
     );
   });

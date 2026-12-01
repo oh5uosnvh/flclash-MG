@@ -14,6 +14,7 @@ class FormPage extends StatelessWidget {
   final List<IconButtonData> actions;
   final String? error;
   final bool saving;
+  final bool reserveHeaderSpace;
   final List<Widget> children;
 
   const FormPage({
@@ -24,6 +25,7 @@ class FormPage extends StatelessWidget {
     this.actions = const [],
     this.error,
     this.saving = false,
+    this.reserveHeaderSpace = false,
     required this.children,
   });
 
@@ -31,6 +33,7 @@ class FormPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       title: title,
+      header: reserveHeaderSpace ? const SizedBox(height: 8) : null,
       iconActions: actions,
       confirmationAction: IconButtonData(
         glyph: AppGlyphs.check,
@@ -38,16 +41,18 @@ class FormPage extends StatelessWidget {
         isLoading: saving,
         onPressed: saving ? null : onSave,
       ),
-      body: ListView(
-        shrinkWrap: true,
-        padding: context.listInsets.page().copyWith(
-          top: context.sectionsTopPadding,
-          bottom: 20 + context.bottomInset,
+      body: Builder(
+        builder: (bodyContext) => ListView(
+          shrinkWrap: true,
+          padding: bodyContext.listInsets.page().copyWith(
+            top: reserveHeaderSpace ? 0 : context.sectionsTopPadding,
+            bottom: 20 + bodyContext.bottomInset,
+          ),
+          children: [
+            ErrorBanner(message: error),
+            ...children,
+          ],
         ),
-        children: [
-          ErrorBanner(message: error),
-          ...children,
-        ],
       ),
     );
   }
