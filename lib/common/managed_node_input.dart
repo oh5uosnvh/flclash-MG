@@ -248,7 +248,7 @@ class _InputReader {
                     node.containsKey('server_port') ||
                     (node.containsKey('tag') && !node.containsKey('name'))
                 ? _singBox(node)
-                : node,
+                : _normalizeFlatXhttp(node),
           );
         }
         return;
@@ -399,6 +399,59 @@ Object? _copyValue(Object? value, int depth, List<int> budget) {
 
 String? _nonempty(Object? value) =>
     value is String && value.trim().isNotEmpty ? value : null;
+
+final _flatXhttpUuid = RegExp(
+  r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:(#|%23)x365)?$',
+  caseSensitive: false,
+);
+
+_Node _normalizeFlatXhttp(_Node node) {
+  // Flat exports use `type` for the transport; Clash reserves it for Blackstone.
+  final uuid = _nonempty(node['uuid']);
+  final marker = uuid == null ? null : _flatXhttpUuid.firstMatch(uuid);
+  if (_nonempty(node['type'])?.toLowerCase() != 'xhttp' ||
+      _nonempty(node['security'])?.toLowerCase() != 'reality' ||
+      marker == null ||
+      _nonempty(node['pbk']) == null ||
+      const {
+        'auth',
+        'password',
+        'sess',
+        'fake-net',
+        'fake-net-tcp',
+        'gateway',
+        'gateway-server',
+        'gateway-port',
+      }.any(node.containsKey)) {
+    return node;
+  }
+  final result = Map<String, dynamic>.of(node)
+    ..['type'] = 'vless'
+    ..['network'] = 'xhttp'
+    ..['tls'] = true
+    ..['udp'] ??= true
+    ..['uuid'] = marker[1] == null ? uuid : '${uuid!.substring(0, 36)}#x365'
+    ..remove('security');
+  final reality = <String, dynamic>{'public-key': result.remove('pbk')};
+  if (result.containsKey('sid')) reality['short-id'] = result.remove('sid');
+  result['reality-opts'] ??= reality;
+  final xhttp = <String, dynamic>{};
+  for (final key in ['path', 'host', 'mode']) {
+    if (result.containsKey(key)) xhttp[key] = result.remove(key);
+  }
+  result['xhttp-opts'] ??= xhttp;
+  for (final (alias, key) in [
+    ('sni', 'servername'),
+    ('fp', 'client-fingerprint'),
+    ('packetEncoding', 'packet-encoding'),
+  ]) {
+    if (result.containsKey(alias)) {
+      final value = result.remove(alias);
+      if (value != '') result[key] ??= value;
+    }
+  }
+  return result;
+}
 
 bool _validHost(Object? value) =>
     value is String &&

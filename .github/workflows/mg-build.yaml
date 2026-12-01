@@ -68,6 +68,28 @@ jobs:
           trap 'rm -f "$test"' EXIT
           cargo test --locked -p concord-proxy --test mg_app_fixture
 
+      - name: Build the host Concord for the import matrix
+        working-directory: concord
+        run: cargo build --locked -p concord-desktop --bin concord --target-dir "$GITHUB_WORKSPACE/concord/target"
+      - name: Set up Flutter for the import matrix
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - name: Gate packaging on real-core link, JSON and Base64 imports
+        env:
+          MG_TEST_CONCORD: ${{ github.workspace }}/concord/target/debug/concord
+        run: |
+          test -x "$MG_TEST_CONCORD"
+          node --version
+          flutter pub get --enforce-lockfile
+          bash .github/scripts/prepare-mg-sqlite.sh android-arm64-v8a
+          original=$(mktemp)
+          cp pubspec.yaml "$original"
+          trap 'cp "$original" pubspec.yaml; rm -f "$original"' EXIT
+          yq -i '.hooks.user_defines.setup.build_assets = false | .hooks.user_defines.rust_api.build_assets = false' pubspec.yaml
+          flutter test --no-pub --reporter expanded test/common/managed_import_matrix_test.dart
+
   package:
     name: Package ${{ matrix.target }}
     needs: native
