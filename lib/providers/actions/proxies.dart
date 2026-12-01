@@ -5,11 +5,13 @@ class _DelayTestTarget {
     required this.proxyName,
     required this.testUrl,
     required this.key,
+    required this.serial,
   });
 
   final String proxyName;
   final String testUrl;
   final String key;
+  final bool serial;
 }
 
 typedef _DelayTestBatch = ({List<Proxy> proxies, String? testUrl});
@@ -366,6 +368,11 @@ class ProxiesAction extends _$ProxiesAction {
     List<_DelayTestBatch> batches,
   ) {
     final groups = ref.read(groupsProvider);
+    final serializeNinja = defaultTargetPlatform == TargetPlatform.android;
+    final types = {
+      for (final group in groups)
+        for (final proxy in group.all) proxy.name: proxy.type,
+    };
     final selectedMap = ref.read(
       currentProfileProvider.select((state) => state?.selectedMap ?? {}),
     );
@@ -387,11 +394,18 @@ class ProxiesAction extends _$ProxiesAction {
         if (!seen.add(key)) {
           continue;
         }
+        final leafType = state.proxyName == proxy.name
+            ? proxy.type
+            : types[state.proxyName];
         targets.add(
           _DelayTestTarget(
             proxyName: state.proxyName,
             testUrl: currentTestUrl,
             key: key,
+            serial:
+                serializeNinja &&
+                leafType?.toLowerCase() == 'ninja' &&
+                Uri.tryParse(currentTestUrl)?.scheme == 'https',
           ),
         );
       }
@@ -413,9 +427,14 @@ class ProxiesAction extends _$ProxiesAction {
     pending.apply(acquired: job.held);
     try {
       if (targets.length == 1) {
-        await _runDelayTest(job, targets.single);
+        final target = targets.single;
+        if (target.serial) {
+          await _delayRunPool.run(() => _runDelayTest(job, target));
+        } else {
+          await _runDelayTest(job, target);
+        }
       } else {
-        for (final group in _groupByTestUrl(targets)) {
+        for (final group in _groupDelayTargets(targets)) {
           if (job.cancelled) {
             break;
           }
@@ -434,12 +453,12 @@ class ProxiesAction extends _$ProxiesAction {
     }
   }
 
-  Iterable<List<_DelayTestTarget>> _groupByTestUrl(
+  Iterable<List<_DelayTestTarget>> _groupDelayTargets(
     List<_DelayTestTarget> targets,
   ) {
-    final groups = <String, List<_DelayTestTarget>>{};
+    final groups = <(String, bool), List<_DelayTestTarget>>{};
     for (final target in targets) {
-      (groups[target.testUrl] ??= []).add(target);
+      (groups[(target.testUrl, target.serial)] ??= []).add(target);
     }
     return groups.values;
   }
@@ -452,6 +471,9 @@ class ProxiesAction extends _$ProxiesAction {
   }
 
   Future<void> _runDelayTest(_DelayTestJob job, _DelayTestTarget target) async {
+    if (job.cancelled) {
+      return;
+    }
     job.started.add(target.key);
     ref.read(pendingDelayTestsProvider.notifier).apply(started: [target.key]);
     try {
@@ -478,9 +500,9 @@ class ProxiesAction extends _$ProxiesAction {
       return;
     }
     final testUrl = group.first.testUrl;
-    final width = group.length < maxConcurrentDelayTests
-        ? group.length
-        : maxConcurrentDelayTests;
+    // Concurrent HTTPS probes can fail inside a Ninja tunnel's target TLS handshake.
+    final limit = group.first.serial ? 1 : maxConcurrentDelayTests;
+    final width = group.length < limit ? group.length : limit;
     var next = width;
     final firstWave = group.take(width).map((target) => target.key).toList();
     job.started.addAll(firstWave);

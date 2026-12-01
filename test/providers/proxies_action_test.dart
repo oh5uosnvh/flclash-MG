@@ -13,6 +13,8 @@ import 'package:fl_clash/providers/core.dart';
 import 'package:fl_clash/providers/database.dart';
 import 'package:fl_clash/providers/route_state.dart';
 import 'package:fl_clash/providers/state.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
@@ -563,6 +565,60 @@ void main() {
       expect(runs.single.concurrency, 2);
     });
 
+    test(
+      'serializes Android Ninja HTTPS tests, including selected leaves',
+      () async {
+        final platform = debugDefaultTargetPlatformOverride;
+        addTearDown(() => debugDefaultTargetPlatformOverride = platform);
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+
+        const httpsUrl = 'https://delay.test';
+        const ninja1 = Proxy(name: 'Ninja-01', type: 'Ninja');
+        const ninja2 = Proxy(name: 'Ninja-02', type: 'ninja');
+        const ss2 = Proxy(name: 'HK-02', type: 'ss');
+        final runs = _stubRuns(mocks.api, (run) {
+          for (final name in run.names) {
+            run.result(name, 10);
+          }
+          run.done();
+        });
+        final container = _delayContainer(buildContainer);
+        container.read(groupsProvider.notifier).value = [
+          _group('Ninja selector', const [ninja2]).copyWith(now: ninja2.name),
+        ];
+        container
+            .read(appSettingProvider.notifier)
+            .update((state) => state.copyWith(delayTestTimeout: 2000));
+
+        await actionOf(container).delayTest(const [
+          _proxy,
+          ninja1,
+          Proxy(name: 'Ninja selector', type: 'Selector'),
+          ninja2,
+          ss2,
+        ], httpsUrl);
+
+        expect(runs.map((run) => run.names), [
+          [_proxy.name, ss2.name],
+          [ninja1.name, ninja2.name],
+        ]);
+        expect(runs.map((run) => run.concurrency), [2, 1]);
+        expect(runs.map((run) => run.timeout), everyElement(2000));
+        expect(runs.map((run) => run.url), everyElement(httpsUrl));
+        expect(container.read(delayDataSourceProvider)[httpsUrl], hasLength(4));
+        expect(container.read(pendingDelayTestsProvider), isEmpty);
+
+        await actionOf(container).delayTest(const [ninja1, ninja2], _testUrl);
+        expect(runs.last.concurrency, 2);
+        expect(runs.last.url, _testUrl);
+
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        await actionOf(container).delayTest(const [ninja1, ninja2], httpsUrl);
+        expect(runs.last.concurrency, 2);
+        expect(runs.last.url, httpsUrl);
+      },
+    );
+
     test('probes a node that appears twice only once', () async {
       when(() => _delayCall(mocks.api, 'HK-01', _testUrl)).thenAnswer(
         (_) async => const DelayResult(name: 'HK-01', url: _testUrl, value: 10),
@@ -617,6 +673,39 @@ void main() {
         ['$_testUrl HK-01,HK-02', '$otherUrl HK-01'],
       );
       expect(container.read(sortNumProvider), before + 1);
+    });
+
+    test('cancels a Ninja HTTPS card test waiting behind a batch', () async {
+      final platform = debugDefaultTargetPlatformOverride;
+      addTearDown(() => debugDefaultTargetPlatformOverride = platform);
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+
+      const url = 'https://delay.test';
+      const first = Proxy(name: 'Ninja-01', type: 'Ninja');
+      const second = Proxy(name: 'Ninja-02', type: 'Ninja');
+      const queued = Proxy(name: 'Ninja-03', type: 'Ninja');
+      final runs = _stubRuns(mocks.api, (_) {});
+      final container = _delayContainer(buildContainer);
+      final action = actionOf(container);
+
+      final batch = action.delayTest(const [first, second], url);
+      await Future<void>.delayed(Duration.zero);
+      expect(runs.single.concurrency, 1);
+
+      final card = action.proxyDelayTest(queued, url);
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        container.read(pendingDelayTestsProvider)[delayTestKey(
+          url,
+          queued.name,
+        )],
+        DelayTestPhase.queued,
+      );
+
+      action.cancelDelayTests();
+      await Future.wait([batch, card]);
+      verifyNever(() => _delayCall(mocks.api, queued.name, url));
+      expect(container.read(pendingDelayTestsProvider), isEmpty);
     });
 
     test('runs from two jobs do not overlap', () async {

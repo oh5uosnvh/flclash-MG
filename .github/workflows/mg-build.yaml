@@ -139,7 +139,7 @@ jobs:
           flutter pub get --enforce-lockfile
           dart tool/package.dart android --mg --arch arm64 --targets apk --build-number "$GITHUB_RUN_NUMBER" --dry-run
           dart tool/package.dart windows --mg --arch amd64 --targets zip --build-number "$GITHUB_RUN_NUMBER" --dry-run
-      - name: Test MG import, connection settings, and profile cards
+      - name: Test MG import, connection settings, profile cards, and delay scheduling
         if: runner.os == 'Linux'
         run: |
           original=$(mktemp)
@@ -150,6 +150,7 @@ jobs:
             test/common/task_general_override_test.dart \
             test/models/config_test.dart \
             test/providers/custom_import_test.dart \
+            test/providers/proxies_action_test.dart \
             test/views/general_config_test.dart \
             test/widgets/profile_focus_test.dart
       - name: Build and verify Android APK
