@@ -332,6 +332,17 @@ class GeneralView extends ConsumerWidget {
             .update((state) => state.copyWith(testUrl: value)),
       ),
       const DelayTestTimeoutItem(),
+      ConfigOptionsItem<int>(
+        title: (l) => l.delayTestConcurrency,
+        options: delayTestConcurrencyOptions,
+        textBuilder: (value) => '$value',
+        selector: appSettingProvider.select(
+          (state) => state.delayTestConcurrency,
+        ),
+        onChanged: (ref, value) => ref
+            .read(appSettingProvider.notifier)
+            .update((state) => state.copyWith(delayTestConcurrency: value)),
+      ),
       _clashToggle(
         title: (l) => l.unifiedDelay,
         select: (state) => state.unifiedDelay,

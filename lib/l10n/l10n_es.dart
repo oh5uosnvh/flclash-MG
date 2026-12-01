@@ -849,6 +849,9 @@ class AppLocalizationsEs extends AppLocalizations {
   String get delayTestTimeout => 'Tiempo de espera de la prueba de latencia';
 
   @override
+  String get delayTestConcurrency => 'Pruebas de latencia simultáneas';
+
+  @override
   String get sync => 'Sincronizar';
 
   @override

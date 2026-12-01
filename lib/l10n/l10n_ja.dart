@@ -810,6 +810,9 @@ class AppLocalizationsJa extends AppLocalizations {
   String get delayTestTimeout => '遅延テストのタイムアウト';
 
   @override
+  String get delayTestConcurrency => '遅延テストの同時実行数';
+
+  @override
   String get sync => '同期';
 
   @override

@@ -513,38 +513,66 @@ void main() {
       expect(pendingChanges, lessThanOrEqualTo(4));
     });
 
-    test(
-      'marks only the first wave of nodes as running, the rest queued',
-      () async {
-        final runs = _stubRuns(mocks.api, (_) {});
-        final container = _delayContainer(buildContainer);
-        final proxies = List.generate(
-          maxConcurrentDelayTests + 1,
-          (index) => Proxy(name: 'HK-$index', type: 'ss'),
-        );
-        DelayTestPhase? phaseOf(int index) => container.read(
-          pendingDelayTestsProvider,
-        )[delayTestKey(_testUrl, 'HK-$index')];
+    for (final width in const [12, 24, 36, 64]) {
+      test(
+        'runs $width Android HTTPS tests at once with mixed nodes',
+        () async {
+          final platform = debugDefaultTargetPlatformOverride;
+          addTearDown(() => debugDefaultTargetPlatformOverride = platform);
+          debugDefaultTargetPlatformOverride = TargetPlatform.android;
 
-        final run = actionOf(container).delayTest(proxies);
-        await Future<void>.delayed(Duration.zero);
+          const url = 'https://delay.test';
+          final runs = _stubRuns(mocks.api, (_) {});
+          final container = _delayContainer(buildContainer);
+          container
+              .read(appSettingProvider.notifier)
+              .update(
+                (state) => state.copyWith(
+                  delayTestTimeout: 2000,
+                  delayTestConcurrency: width,
+                ),
+              );
+          final proxies = List.generate(
+            width + 1,
+            (index) =>
+                Proxy(name: 'HK-$index', type: index == 1 ? 'ss' : 'Ninja'),
+          );
+          container.read(groupsProvider.notifier).value = [
+            _group('Ninja selector', [proxies.first]).copyWith(now: 'HK-0'),
+          ];
+          DelayTestPhase? phaseOf(int index) => container.read(
+            pendingDelayTestsProvider,
+          )[delayTestKey(url, 'HK-$index')];
 
-        expect(phaseOf(0), DelayTestPhase.running);
-        expect(phaseOf(maxConcurrentDelayTests - 1), DelayTestPhase.running);
-        expect(phaseOf(maxConcurrentDelayTests), DelayTestPhase.queued);
+          final run = actionOf(container).delayTest([
+            const Proxy(name: 'Ninja selector', type: 'Selector'),
+            ...proxies,
+          ], url);
+          await Future<void>.delayed(Duration.zero);
 
-        runs.single.result('HK-0', 10);
-        await Future<void>.delayed(renderThrottleDuration * 2);
+          expect(runs.single.concurrency, width);
+          expect(runs.single.names, proxies.map((proxy) => proxy.name));
+          expect(runs.single.timeout, 2000);
+          expect(runs.single.url, url);
+          expect(
+            List.generate(width, phaseOf),
+            everyElement(DelayTestPhase.running),
+          );
+          expect(phaseOf(width), DelayTestPhase.queued);
 
-        expect(phaseOf(0), isNull);
-        expect(phaseOf(maxConcurrentDelayTests), DelayTestPhase.running);
+          runs.single.result('HK-0', 10);
+          await Future<void>.delayed(renderThrottleDuration * 2);
 
-        runs.single.done();
-        await run;
+          expect(phaseOf(0), isNull);
+          expect(phaseOf(width), DelayTestPhase.running);
 
-        expect(container.read(pendingDelayTestsProvider), isEmpty);
-      },
-    );
+          runs.single.done();
+          await run;
+
+          expect(container.read(pendingDelayTestsProvider), isEmpty);
+        },
+      );
+    }
 
     test('asks for the width and the timeout the settings give', () async {
       final runs = _stubRuns(mocks.api, (run) {
@@ -564,60 +592,6 @@ void main() {
       expect(runs.single.timeout, 2000);
       expect(runs.single.concurrency, 2);
     });
-
-    test(
-      'serializes Android Ninja HTTPS tests, including selected leaves',
-      () async {
-        final platform = debugDefaultTargetPlatformOverride;
-        addTearDown(() => debugDefaultTargetPlatformOverride = platform);
-        debugDefaultTargetPlatformOverride = TargetPlatform.android;
-
-        const httpsUrl = 'https://delay.test';
-        const ninja1 = Proxy(name: 'Ninja-01', type: 'Ninja');
-        const ninja2 = Proxy(name: 'Ninja-02', type: 'ninja');
-        const ss2 = Proxy(name: 'HK-02', type: 'ss');
-        final runs = _stubRuns(mocks.api, (run) {
-          for (final name in run.names) {
-            run.result(name, 10);
-          }
-          run.done();
-        });
-        final container = _delayContainer(buildContainer);
-        container.read(groupsProvider.notifier).value = [
-          _group('Ninja selector', const [ninja2]).copyWith(now: ninja2.name),
-        ];
-        container
-            .read(appSettingProvider.notifier)
-            .update((state) => state.copyWith(delayTestTimeout: 2000));
-
-        await actionOf(container).delayTest(const [
-          _proxy,
-          ninja1,
-          Proxy(name: 'Ninja selector', type: 'Selector'),
-          ninja2,
-          ss2,
-        ], httpsUrl);
-
-        expect(runs.map((run) => run.names), [
-          [_proxy.name, ss2.name],
-          [ninja1.name, ninja2.name],
-        ]);
-        expect(runs.map((run) => run.concurrency), [2, 1]);
-        expect(runs.map((run) => run.timeout), everyElement(2000));
-        expect(runs.map((run) => run.url), everyElement(httpsUrl));
-        expect(container.read(delayDataSourceProvider)[httpsUrl], hasLength(4));
-        expect(container.read(pendingDelayTestsProvider), isEmpty);
-
-        await actionOf(container).delayTest(const [ninja1, ninja2], _testUrl);
-        expect(runs.last.concurrency, 2);
-        expect(runs.last.url, _testUrl);
-
-        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-        await actionOf(container).delayTest(const [ninja1, ninja2], httpsUrl);
-        expect(runs.last.concurrency, 2);
-        expect(runs.last.url, httpsUrl);
-      },
-    );
 
     test('probes a node that appears twice only once', () async {
       when(() => _delayCall(mocks.api, 'HK-01', _testUrl)).thenAnswer(
@@ -690,7 +664,7 @@ void main() {
 
       final batch = action.delayTest(const [first, second], url);
       await Future<void>.delayed(Duration.zero);
-      expect(runs.single.concurrency, 1);
+      expect(runs.single.concurrency, 2);
 
       final card = action.proxyDelayTest(queued, url);
       await Future<void>.delayed(Duration.zero);
@@ -831,7 +805,7 @@ void main() {
       });
       final container = _delayContainer(buildContainer);
       final proxies = List.generate(
-        maxConcurrentDelayTests * 3,
+        64,
         (index) => Proxy(name: 'HK-$index', type: 'ss'),
       );
 

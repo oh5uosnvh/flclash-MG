@@ -848,6 +848,9 @@ class AppLocalizationsFr extends AppLocalizations {
   String get delayTestTimeout => 'Délai d’expiration du test de latence';
 
   @override
+  String get delayTestConcurrency => 'Tests de latence simultanés';
+
+  @override
   String get sync => 'Synchroniser';
 
   @override

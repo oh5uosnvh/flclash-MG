@@ -107,6 +107,9 @@ const delayTestTimeoutOptions = [500, 1000, 2000, 3000, 5000, 8000];
 
 const defaultDelayTestTimeout = 3000;
 
+const defaultDelayTestConcurrency = 12;
+const delayTestConcurrencyOptions = [defaultDelayTestConcurrency, 24, 36, 64];
+
 const delayTestGuardDuration = Duration(seconds: 30);
 
 const delayTimedOutValue = -1;
@@ -144,8 +147,6 @@ Duration coreGuardFor(int timeout, {int budgetFactor = 2}) =>
 /// Kept in step with the Core's service sweep budget.
 const serviceSweepBudgetFactor = 6;
 
-/// The width of one `delay.run`.
-const maxConcurrentDelayTests = 32;
 const maxConcurrentImports = 4;
 const maxConcurrentIconLoads = 8;
 

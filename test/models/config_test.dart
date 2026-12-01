@@ -159,6 +159,38 @@ void main() {
   });
 
   group('AppSettingProps JSON round-trip', () {
+    test('older settings default to 12 concurrent delay tests', () {
+      final restored = AppSettingProps.fromJson({'delayTestTimeout': 5000});
+
+      expect(restored.delayTestConcurrency, 12);
+      expect(restored.delayTestTimeout, 5000);
+    });
+
+    test('supported delay test concurrency values survive round-trip', () {
+      for (final value in [12, 24, 36, 64]) {
+        final props = AppSettingProps(delayTestConcurrency: value);
+
+        expect(props.toJson()['delayTestConcurrency'], value);
+        expect(
+          roundTrip(
+            props.toJson,
+            AppSettingProps.fromJson,
+          ).delayTestConcurrency,
+          value,
+        );
+      }
+    });
+
+    test('invalid saved delay test concurrency defaults to 12', () {
+      for (final value in [null, 0, 100, '24', 36.5]) {
+        final restored = AppSettingProps.fromJson({
+          'delayTestConcurrency': value,
+        });
+
+        expect(restored.delayTestConcurrency, 12);
+      }
+    });
+
     test('default values survive round-trip', () {
       const props = AppSettingProps();
       final restored = roundTrip(

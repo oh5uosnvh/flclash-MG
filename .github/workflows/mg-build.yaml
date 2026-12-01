@@ -53,6 +53,7 @@ jobs:
           cargo test --locked -p concord-transport --lib ws::ninja::tests
           cargo test --locked -p concord-proxy --lib
           cargo test --locked -p concord-group --lib tests::delays
+          cargo test --locked -p concord-api --test behaviour a_delay_run_fills_and_respects_each_requested_concurrency_width -- --exact
           cargo test --locked -p concord-engine --lib manual_delay_uses_the_explicit_or_live_default_timeout
       - name: Load the app fixture and construct every outbound without dialing
         working-directory: concord

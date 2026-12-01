@@ -257,6 +257,7 @@
   "paste": "Coller",
   "testUrl": "URL de test",
   "delayTestTimeout": "Délai d’expiration du test de latence",
+  "delayTestConcurrency": "Tests de latence simultanés",
   "sync": "Synchroniser",
   "exclude": "Masquer des tâches récentes",
   "compact": "Compact",

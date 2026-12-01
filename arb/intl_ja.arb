@@ -257,6 +257,7 @@
   "paste": "貼り付け",
   "testUrl": "テストURL",
   "delayTestTimeout": "遅延テストのタイムアウト",
+  "delayTestConcurrency": "遅延テストの同時実行数",
   "sync": "同期",
   "exclude": "最近のタスクから隠す",
   "compact": "コンパクト",

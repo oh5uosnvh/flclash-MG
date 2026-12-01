@@ -1656,6 +1656,12 @@ abstract class AppLocalizations {
   /// **'Delay test timeout'**
   String get delayTestTimeout;
 
+  /// No description provided for @delayTestConcurrency.
+  ///
+  /// In en, this message translates to:
+  /// **'Delay test concurrency'**
+  String get delayTestConcurrency;
+
   /// No description provided for @sync.
   ///
   /// In en, this message translates to:

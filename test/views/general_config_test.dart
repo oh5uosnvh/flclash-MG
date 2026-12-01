@@ -30,7 +30,7 @@ void main() {
 
   tearDown(() => container.dispose());
 
-  Future<void> pumpGeneralView(WidgetTester tester) async {
+  Future<void> pumpGeneralView(WidgetTester tester, {Locale? locale}) async {
     tester.view.physicalSize = const Size(1000, 3000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -39,7 +39,7 @@ void main() {
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
-        child: const TestApp(child: GeneralView()),
+        child: TestApp(locale: locale, child: const GeneralView()),
       ),
     );
     await tester.pumpAndSettle();
@@ -87,6 +87,38 @@ void main() {
       expect(find.text(l.unifiedDelay), findsOneWidget);
     },
   );
+
+  testWidgets('sets the delay test concurrency in the connection group', (
+    tester,
+  ) async {
+    await pumpGeneralView(tester, locale: const Locale('zh'));
+    final l = currentAppLocalizations;
+    final row = find.widgetWithText(ListRow, '并发测试');
+    double rowY(Finder finder) => tester.getCenter(finder).dy;
+    expect(row, findsOneWidget);
+    expect(
+      rowY(find.widgetWithText(ListHeader, l.connection)),
+      lessThan(rowY(row)),
+    );
+    expect(rowY(find.text(l.delayTestTimeout)), lessThan(rowY(row)));
+    expect(rowY(row), lessThan(rowY(find.text(l.unifiedDelay))));
+    expect(find.descendant(of: row, matching: find.text('12')), findsOneWidget);
+
+    await tester.tap(find.text('并发测试'));
+    await tester.pumpAndSettle();
+    final menu = find.byType(PopupMenu);
+    expect(tester.widget<PopupMenu>(menu).items.map((item) => item.label), [
+      '12',
+      '24',
+      '36',
+      '64',
+    ]);
+    await tester.tap(find.descendant(of: menu, matching: find.text('64')));
+    await tester.pumpAndSettle();
+
+    expect(container.read(appSettingProvider).delayTestConcurrency, 64);
+    expect(find.descendant(of: row, matching: find.text('64')), findsOneWidget);
+  });
 
   testWidgets('removing an override resets its value', (tester) async {
     container

@@ -257,6 +257,7 @@
   "paste": "Pegar",
   "testUrl": "URL de prueba",
   "delayTestTimeout": "Tiempo de espera de la prueba de latencia",
+  "delayTestConcurrency": "Pruebas de latencia simultáneas",
   "sync": "Sincronizar",
   "exclude": "Ocultar de aplicaciones recientes",
   "compact": "Compacto",

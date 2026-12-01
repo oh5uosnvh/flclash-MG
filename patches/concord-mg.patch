@@ -1,5 +1,5 @@
 diff --git a/.agents/reference-choices.md b/.agents/reference-choices.md
-index 98f9d2ff00bb2a946e7a23923ddc49526044d732..c8e422da5ae748cb3b1e365be32025bb65f0bf8a 100644
+index 98f9d2f..c8e422d 100644
 --- a/.agents/reference-choices.md
 +++ b/.agents/reference-choices.md
 @@ -37,6 +37,8 @@ commit. xtask's
@@ -29,7 +29,7 @@ index 98f9d2ff00bb2a946e7a23923ddc49526044d732..c8e422da5ae748cb3b1e365be32025bb
  | `proxy::mieru::meta::*` | mieru segment metadata format: protocol type codes 2-11 (`pkg/protocol/metadata.go:32-41`), metadata 32 bytes and max session-open payload 1024 (`metadata.go:99`, `:102`), XChaCha20-Poly1305 nonce 24 and tag 16 |
  | `proxy::mieru::padding::*` | mieru traffic padding shape: low-entropy chunk 8 bytes (`pkg/protocol/low_entropy.go:30`), recommended ASCII run 24 + 0..16 and target probability 0.325 (`pkg/protocol/padding.go:30-31`) |
 diff --git a/Cargo.lock b/Cargo.lock
-index 577402ae28866fd45a3469fc430274bf7116242a..de30705f535e7fbb55935640519dd12c2239b18b 100644
+index 577402a..de30705 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -1386,6 +1386,7 @@ dependencies = [
@@ -48,8 +48,135 @@ index 577402ae28866fd45a3469fc430274bf7116242a..de30705f535e7fbb55935640519dd12c
   "hmac 0.12.1",
   "http",
   "indexmap",
+diff --git a/crates/api/tests/behaviour.rs b/crates/api/tests/behaviour.rs
+index a287904..e29235f 100644
+--- a/crates/api/tests/behaviour.rs
++++ b/crates/api/tests/behaviour.rs
+@@ -3,7 +3,7 @@
+     reason = "the peers here stand for the outside world, not the core's own sockets"
+ )]
+ 
+-use std::collections::BTreeMap;
++use std::collections::{BTreeMap, BTreeSet};
+ use std::net::Ipv4Addr;
+ use std::path::PathBuf;
+ use std::sync::Arc;
+@@ -20,7 +20,7 @@ use concord_proto::{ApiError, ErrorData};
+ use concord_test_support::{free_port, port_to_bind_later};
+ use futures_util::StreamExt;
+ use serde_json::{Value, json};
+-use tokio::io::{AsyncReadExt, AsyncWriteExt};
++use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+ use tokio::net::{TcpListener, TcpStream, UdpSocket};
+ use tokio::time::timeout;
+ use tracing_subscriber::layer::SubscriberExt;
+@@ -1990,6 +1990,104 @@ async fn a_delay_run_reports_each_proxy_then_done_and_stops_when_dropped() {
+     rig.finish().await;
+ }
+ 
++async fn accept_delay_probe(listener: &TcpListener) -> TcpStream {
++    let (stream, _) = listener.accept().await.unwrap();
++    let mut reader = BufReader::new(stream);
++    let mut line = String::new();
++    reader.read_line(&mut line).await.unwrap();
++    assert_eq!(line, "HEAD /probe HTTP/1.1\r\n");
++    loop {
++        line.clear();
++        assert_ne!(
++            reader.read_line(&mut line).await.unwrap(),
++            0,
++            "incomplete HEAD"
++        );
++        if line == "\r\n" {
++            return reader.into_inner();
++        }
++    }
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_delay_run_fills_and_respects_each_requested_concurrency_width() {
++    let rig = Rig::new().await;
++    let names: Vec<_> = (0..65).map(|i| format!("probe-{i}")).collect();
++    let mut config = String::from("unified-delay: false\nproxies:\n");
++    for name in &names {
++        config.push_str(&format!("  - {{name: {name}, type: direct}}\n"));
++    }
++    config.push_str("rules:\n  - MATCH,DIRECT\n");
++    rig.write_config(&config);
++    rig.apply().await.unwrap();
++
++    for width in [12, 24, 36, 64] {
++        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
++        let url = format!("http://{}/probe", listener.local_addr().unwrap());
++        let proxies = names[..=width as usize].to_vec();
++        let mut pending: BTreeSet<_> = proxies.iter().cloned().collect();
++        let mut run = rig
++            .control
++            .delay_run(DelayRunParams {
++                proxies,
++                url: Some(url.clone()),
++                timeout: Some(60_000),
++                concurrency: Some(width),
++                expected: Some("204".into()),
++                watch: WatchOptions::default(),
++            })
++            .await
++            .unwrap();
++
++        // Each socket gates a complete request until the fixture writes its response.
++        let mut held = Vec::new();
++        timeout(PATIENCE, async {
++            for _ in 0..width {
++                held.push(accept_delay_probe(&listener).await);
++            }
++        })
++        .await
++        .unwrap_or_else(|_| panic!("width {width}: only {} HEADs in flight", held.len()));
++        assert!(
++            timeout(Duration::from_millis(200), listener.accept())
++                .await
++                .is_err(),
++            "width {width}: another connection arrived before any response"
++        );
++
++        let response = b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
++        held.pop().unwrap().write_all(response).await.unwrap();
++        held.push(
++            timeout(PATIENCE, accept_delay_probe(&listener))
++                .await
++                .unwrap_or_else(|_| panic!("width {width}: the freed slot was not refilled")),
++        );
++        for mut stream in held {
++            stream.write_all(response).await.unwrap();
++        }
++
++        while !pending.is_empty() {
++            let event = next(&mut run.events).await;
++            let DelayRunEvent::Result {
++                name,
++                url: seen,
++                value,
++            } = event
++            else {
++                panic!("width {width}: expected results for {pending:?}, got {event:?}");
++            };
++            assert!(
++                pending.remove(&name),
++                "width {width}: unexpected result for {name}"
++            );
++            assert_eq!(seen, url);
++            assert!(value > 0, "width {width}: {name} returned delay {value}");
++        }
++        assert_eq!(next(&mut run.events).await, DelayRunEvent::Done);
++    }
++    rig.finish().await;
++}
++
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn a_delay_run_still_dialing_ends_its_stream_when_the_core_shuts_down() {
+     let rig = Rig::new().await;
 diff --git a/crates/common/src/outbound.rs b/crates/common/src/outbound.rs
-index 7867017ebb4da62a7a69d2c08c13c18610e334cc..b581b3ba486a518b5a9f5008dec682066d4e0994 100644
+index 7867017..b581b3b 100644
 --- a/crates/common/src/outbound.rs
 +++ b/crates/common/src/outbound.rs
 @@ -33,7 +33,10 @@ pub enum OutboundKind {
@@ -75,7 +202,7 @@ index 7867017ebb4da62a7a69d2c08c13c18610e334cc..b581b3ba486a518b5a9f5008dec68206
              OutboundKind::Hysteria2 => "Hysteria2",
              OutboundKind::WireGuard => "WireGuard",
 diff --git a/crates/config/src/proxy/mod.rs b/crates/config/src/proxy/mod.rs
-index aad7fdc2ffd972123815149388a665887090bcd8..e7fadd5a8477a1096dae8f8c3c8cb7dfaf8ed584 100644
+index aad7fdc..e7fadd5 100644
 --- a/crates/config/src/proxy/mod.rs
 +++ b/crates/config/src/proxy/mod.rs
 @@ -1,8 +1,10 @@
@@ -91,7 +218,7 @@ index aad7fdc2ffd972123815149388a665887090bcd8..e7fadd5a8477a1096dae8f8c3c8cb7df
  pub use warn::{deprecated_fingerprint, proxy_warnings, wireguard_dns};
 diff --git a/crates/config/src/proxy/ninja.rs b/crates/config/src/proxy/ninja.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..fd288c441699c3592ddfcba2f41283756cac465d
+index 0000000..fd288c4
 --- /dev/null
 +++ b/crates/config/src/proxy/ninja.rs
 @@ -0,0 +1,67 @@
@@ -163,7 +290,7 @@ index 0000000000000000000000000000000000000000..fd288c441699c3592ddfcba2f4128375
 +    }
 +}
 diff --git a/crates/config/src/proxy/parse.rs b/crates/config/src/proxy/parse.rs
-index 38ad9eb475fe52e2965104acd6cb0f20df4ef0fc..cf22332b9189b8a838ea71a01c1ba4d0ee84111b 100644
+index 38ad9eb..cf22332b 100644
 --- a/crates/config/src/proxy/parse.rs
 +++ b/crates/config/src/proxy/parse.rs
 @@ -1,4 +1,5 @@
@@ -295,7 +422,7 @@ index 38ad9eb475fe52e2965104acd6cb0f20df4ef0fc..cf22332b9189b8a838ea71a01c1ba4d0
      if port == 0 && ports.is_empty() {
 diff --git a/crates/config/src/proxy/parse/mg_legacy.rs b/crates/config/src/proxy/parse/mg_legacy.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2ee99a4b574a1a908e170fc7a724bb094c93e33a
+index 0000000..2ee99a4
 --- /dev/null
 +++ b/crates/config/src/proxy/parse/mg_legacy.rs
 @@ -0,0 +1,157 @@
@@ -458,7 +585,7 @@ index 0000000000000000000000000000000000000000..2ee99a4b574a1a908e170fc7a724bb09
 +}
 diff --git a/crates/config/src/proxy/parse/ninja.rs b/crates/config/src/proxy/parse/ninja.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..454eb531ec6a92c51642ebfb73138c94dd6dd49b
+index 0000000..454eb53
 --- /dev/null
 +++ b/crates/config/src/proxy/parse/ninja.rs
 @@ -0,0 +1,139 @@
@@ -603,7 +730,7 @@ index 0000000000000000000000000000000000000000..454eb531ec6a92c51642ebfb73138c94
 +}
 diff --git a/crates/config/src/proxy/parse/trojan.rs b/crates/config/src/proxy/parse/trojan.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..cf2e76803f9d31f4bc5000976a6c0e7ff991f8f1
+index 0000000..cf2e768
 --- /dev/null
 +++ b/crates/config/src/proxy/parse/trojan.rs
 @@ -0,0 +1,74 @@
@@ -682,7 +809,7 @@ index 0000000000000000000000000000000000000000..cf2e76803f9d31f4bc5000976a6c0e7f
 +    }
 +}
 diff --git a/crates/config/src/proxy/types.rs b/crates/config/src/proxy/types.rs
-index 58d723005fc45974f94a89359c18d6d07af92067..18c8e153316568c0730925803340f404b41580f1 100644
+index 58d7230..18c8e15 100644
 --- a/crates/config/src/proxy/types.rs
 +++ b/crates/config/src/proxy/types.rs
 @@ -1,5 +1,7 @@
@@ -778,7 +905,7 @@ index 58d723005fc45974f94a89359c18d6d07af92067..18c8e153316568c0730925803340f404
              ProxyKind::Hysteria(o) => Some((&o.server, o.port)),
              ProxyKind::Ssr(o) => Some((&o.server, o.port)),
 diff --git a/crates/config/src/proxy/warn.rs b/crates/config/src/proxy/warn.rs
-index 1a5e87d6a61ff3890eee36da6d5871460ac13a58..2f1986734b40111c8aa92778d07f9d61545a7e78 100644
+index 1a5e87d..2f19867 100644
 --- a/crates/config/src/proxy/warn.rs
 +++ b/crates/config/src/proxy/warn.rs
 @@ -38,6 +38,7 @@ fn tls_of(kind: &ProxyKind) -> Option<&TlsOpts> {
@@ -798,7 +925,7 @@ index 1a5e87d6a61ff3890eee36da6d5871460ac13a58..2f1986734b40111c8aa92778d07f9d61
          _ => None,
      }
 diff --git a/crates/config/src/share_link/decode.rs b/crates/config/src/share_link/decode.rs
-index fabeedf2fde6b9fd7a45fdafc7d3e347ec57feb4..b218b46dfe91672b97dee0319b68b7e875affcff 100644
+index fabeedf..b218b46 100644
 --- a/crates/config/src/share_link/decode.rs
 +++ b/crates/config/src/share_link/decode.rs
 @@ -379,6 +379,7 @@ fn decode_line(
@@ -810,7 +937,7 @@ index fabeedf2fde6b9fd7a45fdafc7d3e347ec57feb4..b218b46dfe91672b97dee0319b68b7e8
                  "skip-cert-verify": link.get("insecure") == "1",
                  "udp": true,
 diff --git a/crates/config/src/share_link/encode.rs b/crates/config/src/share_link/encode.rs
-index f4c7129208af23a64761c23ca65b706d7bc368cb..bf1178e069a76c5c5663c870fdd4e89a762b3a8c 100644
+index f4c7129..bf1178e 100644
 --- a/crates/config/src/share_link/encode.rs
 +++ b/crates/config/src/share_link/encode.rs
 @@ -503,6 +503,7 @@ fn socks(f: Fields<'_>, scheme: &str) -> String {
@@ -822,7 +949,7 @@ index f4c7129208af23a64761c23ca65b706d7bc368cb..bf1178e069a76c5c5663c870fdd4e89a
          set(&mut query, "insecure", "1");
      }
 diff --git a/crates/config/src/share_link/tests.rs b/crates/config/src/share_link/tests.rs
-index 7fa7f5a361611f7c482b853bde220e96098cb453..5bb86fde2e221e7e5fa70ab726f13796e4ff8a54 100644
+index 7fa7f5a..5bb86fd 100644
 --- a/crates/config/src/share_link/tests.rs
 +++ b/crates/config/src/share_link/tests.rs
 @@ -271,13 +271,18 @@ fn proxy_links_read_back() {
@@ -849,7 +976,7 @@ index 7fa7f5a361611f7c482b853bde220e96098cb453..5bb86fde2e221e7e5fa70ab726f13796
      );
 diff --git a/crates/config/tests/fastup.rs b/crates/config/tests/fastup.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..89af006223039f3485656c9277d810575fbd6336
+index 0000000..89af006
 --- /dev/null
 +++ b/crates/config/tests/fastup.rs
 @@ -0,0 +1,107 @@
@@ -962,7 +1089,7 @@ index 0000000000000000000000000000000000000000..89af006223039f3485656c9277d81057
 +}
 diff --git a/crates/config/tests/ninja.rs b/crates/config/tests/ninja.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..9e80bb4cde1900bc8be6665b7533cc3bd5006bed
+index 0000000..9e80bb4
 --- /dev/null
 +++ b/crates/config/tests/ninja.rs
 @@ -0,0 +1,134 @@
@@ -1100,8 +1227,58 @@ index 0000000000000000000000000000000000000000..9e80bb4cde1900bc8be6665b7533cc3b
 +        ProxyParse::Quarantined { .. }
 +    ));
 +}
+diff --git a/crates/config/tests/x365_legacy.rs b/crates/config/tests/x365_legacy.rs
+new file mode 100644
+index 0000000..fe82972
+--- /dev/null
++++ b/crates/config/tests/x365_legacy.rs
+@@ -0,0 +1,44 @@
++use concord_config::proxy::{ProxyKind, Transport};
++use concord_config::{Capabilities, ProxyParse, parse_proxy};
++use serde_json::json;
++
++const UUID: &str = "01234567-89ab-4cde-8123-456789abcdef";
++
++fn example(kind: &str, uuid: &str, caps: &Capabilities) -> ProxyParse {
++    let proxy = json!({
++        "name": "example", "type": kind, "server": "relay.example.test", "port": 443,
++        "uuid": uuid, "network": "xhttp", "tls": true,
++        "xhttp-opts": {"host": "edge.example.test", "path": "/fixture", "mode": "stream-one"},
++    });
++    parse_proxy(proxy.as_object().unwrap(), caps).unwrap()
++}
++
++#[test]
++fn pre1_vless_marker_keeps_xhttp_and_selects_the_private_outbound() {
++    let caps = Capabilities::full();
++    let marked = format!("{UUID}#X365");
++    for (kind, uuid, legacy) in [("vless", marked.as_str(), true), ("x365", UUID, false)] {
++        let ProxyParse::Ok(def) = example(kind, uuid, &caps) else {
++            panic!("x365 is supported");
++        };
++        let ProxyKind::X365(opts) = def.kind else {
++            panic!("expected x365");
++        };
++        assert_eq!(opts.uuid, UUID);
++        assert_eq!(opts.legacy_vless, legacy);
++        assert!(matches!(opts.transport, Transport::Xhttp(_)));
++    }
++    let ProxyParse::Ok(def) = example("vless", UUID, &caps) else {
++        panic!("VLESS is supported");
++    };
++    assert!(
++        matches!(def.kind, ProxyKind::Vless(opts) if matches!(opts.transport, Transport::Xhttp(_)))
++    );
++
++    let mut limited = caps;
++    limited.proxy_types.retain(|kind| *kind != "x365");
++    assert!(matches!(
++        example("vless", &marked, &limited),
++        ProxyParse::Quarantined { reason, .. } if reason.contains("x365")
++    ));
++}
 diff --git a/crates/engine/src/engine/proxies.rs b/crates/engine/src/engine/proxies.rs
-index 6ad1803c3d1cb62697afac08b7e6d2ac62467600..5e4ce9286ad6fe6a0870d9b569074a18b38fa6a3 100644
+index 6ad1803..5e4ce92 100644
 --- a/crates/engine/src/engine/proxies.rs
 +++ b/crates/engine/src/engine/proxies.rs
 @@ -10,8 +10,6 @@ use crate::error::Failure;
@@ -1126,7 +1303,7 @@ index 6ad1803c3d1cb62697afac08b7e6d2ac62467600..5e4ce9286ad6fe6a0870d9b569074a18
              .test_delay_expecting(name, &url, expected, timeout)
              .await
 diff --git a/crates/engine/src/engine/tests.rs b/crates/engine/src/engine/tests.rs
-index fc724db4a626852caef0dbe57abfd9c30d89b68b..1e10e806863e6347ae19410b78e12912bc42bbb4 100644
+index fc724db..1e10e80 100644
 --- a/crates/engine/src/engine/tests.rs
 +++ b/crates/engine/src/engine/tests.rs
 @@ -20,6 +20,51 @@ impl EventSink for NoEvents {
@@ -1181,11 +1358,83 @@ index fc724db4a626852caef0dbe57abfd9c30d89b68b..1e10e806863e6347ae19410b78e12912
  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
  async fn repeated_applies_release_the_runtimes_they_replace() {
      let home = tempfile::tempdir().unwrap();
+diff --git a/crates/engine/src/resources/fetch.rs b/crates/engine/src/resources/fetch.rs
+index f2bbd5d..1686447 100644
+--- a/crates/engine/src/resources/fetch.rs
++++ b/crates/engine/src/resources/fetch.rs
+@@ -65,7 +65,10 @@ fn dial_error(err: &std::io::Error) -> FetchError {
+ 
+ fn http_error(err: HttpError) -> FetchError {
+     let kind = match &err {
+-        HttpError::Tls(_) => FetchErrorKind::Tls,
++        HttpError::Tls(err) if err.kind() == std::io::ErrorKind::TimedOut => {
++            FetchErrorKind::Timeout
++        }
++        HttpError::TlsSetup(_) | HttpError::Tls(_) => FetchErrorKind::Tls,
+         HttpError::Protocol(_) => FetchErrorKind::Connection,
+         HttpError::Url(_) => FetchErrorKind::Other,
+     };
+diff --git a/crates/group/src/http.rs b/crates/group/src/http.rs
+index 8dc3ed7..848e8b1 100644
+--- a/crates/group/src/http.rs
++++ b/crates/group/src/http.rs
+@@ -1,8 +1,9 @@
++use std::io;
+ use std::sync::Arc;
+ 
+ use bytes::Bytes;
+ use concord_common::{Address, BoxStream, Tasks};
+-use concord_tls::{TlsConnector, TlsOptions, TrustStore};
++use concord_tls::{TlsConnector, TlsError, TlsOptions, TrustStore};
+ use http::{HeaderMap, Method};
+ use http_body_util::{BodyExt, Full, Limited};
+ use hyper::body::Incoming;
+@@ -14,7 +15,9 @@ pub enum HttpError {
+     #[error("{0}")]
+     Url(String),
+     #[error("{0}")]
+-    Tls(String),
++    TlsSetup(#[source] TlsError),
++    #[error("{0}")]
++    Tls(#[source] io::Error),
+     #[error("{0}")]
+     Protocol(String),
+ }
+@@ -135,11 +138,11 @@ pub async fn connect(
+         },
+         tls.trust.clone(),
+     )
+-    .map_err(|err| HttpError::Tls(err.to_string()))?;
++    .map_err(HttpError::TlsSetup)?;
+     let stream = connector
+         .connect(io, &target.host)
+         .await
+-        .map_err(|err| HttpError::Tls(err.to_string()))?;
++        .map_err(HttpError::Tls)?;
+     handshake(Box::new(stream), target, tasks).await
+ }
+ 
 diff --git a/crates/group/src/tests/delays.rs b/crates/group/src/tests/delays.rs
-index a02820524f84699f6f30a4269e7e166add37f829..461b7ee321256fe0c734e95766daf53389f536e3 100644
+index a028205..66cb387 100644
 --- a/crates/group/src/tests/delays.rs
 +++ b/crates/group/src/tests/delays.rs
-@@ -56,6 +56,96 @@ async fn a_timeout_is_minus_one_and_a_failure_minus_two() {
+@@ -1,11 +1,14 @@
++use std::pin::Pin;
+ use std::sync::atomic::Ordering;
++use std::task::{Context, Poll};
+ use std::time::Duration;
+ 
++use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+ use tokio_util::sync::CancellationToken;
+ 
+ use super::*;
+-use crate::StatusRanges;
+ use crate::check::Supervisor;
++use crate::{Leaf, Node, StatusRanges};
+ 
+ const CONFIG: &str = "proxies:
+   - {name: a, type: direct}
+@@ -56,6 +59,224 @@ async fn a_timeout_is_minus_one_and_a_failure_minus_two() {
      assert!(!rig.out.node("b").unwrap().health().alive_for(TEST_URL));
  }
  
@@ -1279,10 +1528,138 @@ index a02820524f84699f6f30a4269e7e166add37f829..461b7ee321256fe0c734e95766daf533
 +    );
 +}
 +
++#[derive(Clone, Copy)]
++enum TlsProbeRead {
++    Eof,
++    Error(io::ErrorKind),
++    Alert(usize),
++    Stall,
++}
++
++impl AsyncRead for TlsProbeRead {
++    fn poll_read(
++        self: Pin<&mut Self>,
++        _: &mut Context<'_>,
++        buf: &mut ReadBuf<'_>,
++    ) -> Poll<io::Result<()>> {
++        match *self {
++            Self::Eof => Poll::Ready(Ok(())),
++            Self::Error(kind) => Poll::Ready(Err(io::Error::new(kind, "private transport detail"))),
++            Self::Alert(offset) => {
++                // A TLS fatal handshake_failure alert.
++                let alert = [21, 3, 3, 0, 2, 2, 40];
++                let end = offset + buf.remaining().min(alert.len() - offset);
++                buf.put_slice(&alert[offset..end]);
++                *self.get_mut() = Self::Alert(end);
++                Poll::Ready(Ok(()))
++            }
++            Self::Stall => Poll::Pending,
++        }
++    }
++}
++
++impl AsyncWrite for TlsProbeRead {
++    fn poll_write(
++        self: Pin<&mut Self>,
++        _: &mut Context<'_>,
++        buf: &[u8],
++    ) -> Poll<io::Result<usize>> {
++        Poll::Ready(Ok(buf.len()))
++    }
++
++    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
++        Poll::Ready(Ok(()))
++    }
++
++    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
++        Poll::Ready(Ok(()))
++    }
++}
++
++impl concord_common::Stream for TlsProbeRead {}
++
++struct TlsProbeOutbound(OutboundInfo, TlsProbeRead);
++
++#[async_trait]
++impl Outbound for TlsProbeOutbound {
++    fn info(&self) -> &OutboundInfo {
++        &self.0
++    }
++
++    async fn connect(&self, _: &DialCx<'_>, _: &Address) -> io::Result<BoxStream> {
++        Ok(Box::new(self.1))
++    }
++
++    async fn associate(&self, _: &DialCx<'_>, _: &Address) -> io::Result<Arc<dyn PacketSession>> {
++        Err(io::ErrorKind::Unsupported.into())
++    }
++}
++
++#[tokio::test(start_paused = true)]
++async fn target_tls_failures_keep_timeout_semantics_and_log_only_redacted_causes() {
++    let rig = Rig::new(CONFIG);
++    let logs = ProbeLogs::default();
++    let _guard = tracing::subscriber::set_default(logs.clone());
++    for (host, read, cause, value) in [
++        ("target.test", TlsProbeRead::Eof, "unexpected_eof", -2),
++        (
++            "target.test",
++            TlsProbeRead::Error(io::ErrorKind::ConnectionReset),
++            "connection_reset",
++            -2,
++        ),
++        (
++            "target.test",
++            TlsProbeRead::Error(io::ErrorKind::TimedOut),
++            "io_timeout",
++            -1,
++        ),
++        ("target.test", TlsProbeRead::Stall, "deadline", -1),
++        (
++            "target.test",
++            TlsProbeRead::Alert(0),
++            "certificate_or_protocol",
++            -2,
++        ),
++        ("target..test", TlsProbeRead::Stall, "local_input", -2),
++    ] {
++        let info = OutboundInfo {
++            name: "private-proxy".into(),
++            kind: OutboundKind::Ninja,
++            addr: "private-proxy.test:443".into(),
++            udp: false,
++            provider: None,
++            ip_version: IpVersion::Dual,
++        };
++        let node = Node::Leaf(Leaf::new(Arc::new(TlsProbeOutbound(info, read)), None));
++        let url = format!("https://probe-user:probe-secret@{host}/private?token=probe-token");
++        let outcome = rig
++            .out
++            .url_test_node(
++                &node,
++                &url,
++                &StatusRanges::default(),
++                Duration::from_secs(1),
++            )
++            .await;
++        assert_eq!(outcome.value(), value, "{cause}");
++        assert_eq!(
++            std::mem::take(&mut *lock(&logs.0)),
++            [HashMap::from([
++                ("message".into(), "delay test failed".into()),
++                ("stage".into(), "TargetTls".into()),
++                ("leaf_kind".into(), "\"Ninja\"".into()),
++                ("timed_out".into(), (value == -1).to_string()),
++                ("cause".into(), format!("{cause:?}")),
++            ])]
++        );
++    }
++}
++
  #[tokio::test(start_paused = true)]
  async fn an_unknown_node_fails_at_once_with_no_event() {
      let rig = Rig::new(CONFIG);
-@@ -66,14 +156,23 @@ async fn an_unknown_node_fails_at_once_with_no_event() {
+@@ -66,14 +287,23 @@ async fn an_unknown_node_fails_at_once_with_no_event() {
  }
  
  #[tokio::test(start_paused = true)]
@@ -1312,7 +1689,7 @@ index a02820524f84699f6f30a4269e7e166add37f829..461b7ee321256fe0c734e95766daf533
  }
  
  #[tokio::test(start_paused = true)]
-@@ -92,14 +191,83 @@ async fn the_probe_carries_gos_default_headers() {
+@@ -92,14 +322,83 @@ async fn the_probe_carries_gos_default_headers() {
  #[tokio::test(start_paused = true)]
  async fn unified_delay_times_the_second_request_on_the_same_connection() {
      let rig = Rig::new(CONFIG);
@@ -1401,7 +1778,7 @@ index a02820524f84699f6f30a4269e7e166add37f829..461b7ee321256fe0c734e95766daf533
  async fn an_unexpected_status_leaves_the_node_dead_for_that_url_only() {
      let rig = Rig::new(CONFIG);
 diff --git a/crates/group/src/tests/mod.rs b/crates/group/src/tests/mod.rs
-index dcbd3803dd0672a7b4c4306443afd5f732383f43..d3900c4d83c52ab5083ef72833ad2e0830007495 100644
+index dcbd380..d3900c4 100644
 --- a/crates/group/src/tests/mod.rs
 +++ b/crates/group/src/tests/mod.rs
 @@ -41,6 +41,7 @@ pub struct Behavior {
@@ -1482,7 +1859,7 @@ index dcbd3803dd0672a7b4c4306443afd5f732383f43..d3900c4d83c52ab5083ef72833ad2e08
          };
          let out = Outbounds::build(&mut profile.clone(), deps)?;
 diff --git a/crates/group/src/urltest.rs b/crates/group/src/urltest.rs
-index 77f4eebd22a76a88baa4d0fff8ba2de96994f030..fa2a22080a50d078e87b10bb09c53b35cae326ab 100644
+index 77f4eeb..38fc952 100644
 --- a/crates/group/src/urltest.rs
 +++ b/crates/group/src/urltest.rs
 @@ -1,3 +1,4 @@
@@ -1505,7 +1882,7 @@ index 77f4eebd22a76a88baa4d0fff8ba2de96994f030..fa2a22080a50d078e87b10bb09c53b35
  
  use crate::check::Check;
  use crate::group::Touch;
-@@ -20,11 +24,71 @@ use crate::smart::answered;
+@@ -20,11 +24,87 @@ use crate::smart::answered;
  const ROUND_CONCURRENCY: usize = 10;
  const HEAD_LIMIT: usize = 10 << 20;
  
@@ -1540,6 +1917,21 @@ index 77f4eebd22a76a88baa4d0fff8ba2de96994f030..fa2a22080a50d078e87b10bb09c53b35
 +    leaf_kind: Option<OutboundKind>,
 +    timing: ConnTiming,
 +    timed_out: bool,
++    target_tls_cause: Option<&'static str>,
++}
++
++fn target_tls_cause(err: &io::Error) -> &'static str {
++    match err.kind() {
++        io::ErrorKind::TimedOut => "io_timeout",
++        io::ErrorKind::UnexpectedEof => "unexpected_eof",
++        io::ErrorKind::ConnectionReset => "connection_reset",
++        io::ErrorKind::ConnectionAborted => "connection_aborted",
++        io::ErrorKind::BrokenPipe => "broken_pipe",
++        io::ErrorKind::InvalidInput => "local_input",
++        // The default TLS backend wraps certificate and protocol errors as InvalidData.
++        io::ErrorKind::InvalidData => "certificate_or_protocol",
++        _ => "other_io",
++    }
 +}
 +
 +impl ProbeTrace {
@@ -1569,6 +1961,7 @@ index 77f4eebd22a76a88baa4d0fff8ba2de96994f030..fa2a22080a50d078e87b10bb09c53b35
 +            stage = ?stage,
 +            leaf_kind = self.leaf_kind.map_or("none", OutboundKind::wire_name),
 +            timed_out,
++            cause = self.target_tls_cause,
 +            "delay test failed"
 +        );
 +    }
@@ -1577,7 +1970,7 @@ index 77f4eebd22a76a88baa4d0fff8ba2de96994f030..fa2a22080a50d078e87b10bb09c53b35
  impl Outbounds {
      pub(crate) async fn url_test_node(
          &self,
-@@ -33,12 +97,22 @@ impl Outbounds {
+@@ -33,12 +113,23 @@ impl Outbounds {
          expected: &StatusRanges,
          timeout: Duration,
      ) -> Outcome {
@@ -1588,6 +1981,7 @@ index 77f4eebd22a76a88baa4d0fff8ba2de96994f030..fa2a22080a50d078e87b10bb09c53b35
 +            leaf_kind: None,
 +            timing: ConnTiming::start(),
 +            timed_out: false,
++            target_tls_cause: None,
 +        };
 +        let deadline = Instant::now() + timeout;
 +        let tested = self.probe(node, url, expected, deadline, &mut trace).await;
@@ -1604,7 +1998,7 @@ index 77f4eebd22a76a88baa4d0fff8ba2de96994f030..fa2a22080a50d078e87b10bb09c53b35
          node.health()
              .record(url, delay, failed, satisfied, &self.shared.health_epoch);
          let outcome = Outcome::from_hook(delay, timed_out);
-@@ -57,11 +131,49 @@ impl Outbounds {
+@@ -57,11 +148,52 @@ impl Outbounds {
          node: &Node,
          url: &str,
          expected: &StatusRanges,
@@ -1621,6 +2015,9 @@ index 77f4eebd22a76a88baa4d0fff8ba2de96994f030..fa2a22080a50d078e87b10bb09c53b35
 +            Ok(result) => result?,
 +            Err(_) => {
 +                trace.timed_out = true;
++                if matches!(trace.stage, ProbeStage::TargetTls) {
++                    trace.target_tls_cause = Some("deadline");
++                }
 +                return Err(());
 +            }
 +        };
@@ -1658,7 +2055,7 @@ index 77f4eebd22a76a88baa4d0fff8ba2de96994f030..fa2a22080a50d078e87b10bb09c53b35
          let dst = target.address();
          let flow = dummy_flow(dst.clone(), Network::Tcp);
          let (leaf, chain) = match self.walk(node.clone(), &flow, dst.domain(), Touch::Yes) {
-@@ -70,66 +182,51 @@ impl Outbounds {
+@@ -70,66 +202,58 @@ impl Outbounds {
                  let chain = vec![leaf.info().name.clone()].into();
                  (leaf, chain)
              }
@@ -1699,9 +2096,16 @@ index 77f4eebd22a76a88baa4d0fff8ba2de96994f030..fa2a22080a50d078e87b10bb09c53b35
              .await
 -            .map_err(|err| err.to_string())?;
 +            .map_err(|err| {
-+                trace.stage = match err {
-+                    http::HttpError::Tls(_) => ProbeStage::TargetTls,
-+                    _ => ProbeStage::HttpConnect,
++                trace.target_tls_cause = match err {
++                    http::HttpError::TlsSetup(_) => Some("local_setup"),
++                    http::HttpError::Tls(err) => {
++                        trace.timed_out = err.kind() == io::ErrorKind::TimedOut;
++                        Some(target_tls_cause(&err))
++                    }
++                    http::HttpError::Url(_) | http::HttpError::Protocol(_) => {
++                        trace.stage = ProbeStage::HttpConnect;
++                        None
++                    }
 +                };
 +            })?;
 +        trace.stage = ProbeStage::FirstHead;
@@ -1750,7 +2154,7 @@ index 77f4eebd22a76a88baa4d0fff8ba2de96994f030..fa2a22080a50d078e87b10bb09c53b35
      pub async fn test_delay(&self, name: &str, url: &str, timeout: Duration) -> DelayResult {
          self.test_delay_expecting(name, url, &StatusRanges::default(), timeout)
              .await
-@@ -157,13 +254,11 @@ impl Outbounds {
+@@ -157,13 +281,11 @@ impl Outbounds {
              self.report_missing(name);
              return result;
          };
@@ -1770,7 +2174,7 @@ index 77f4eebd22a76a88baa4d0fff8ba2de96994f030..fa2a22080a50d078e87b10bb09c53b35
          self.shared.request_refresh();
          result.value = outcome.value();
 diff --git a/crates/proxy/Cargo.toml b/crates/proxy/Cargo.toml
-index 3bdedff273fe66ef2d5da55f1d2c55a0db85b740..48c2c6783cb1e116f3df7cf2472c9706fc29966a 100644
+index 3bdedff..48c2c67 100644
 --- a/crates/proxy/Cargo.toml
 +++ b/crates/proxy/Cargo.toml
 @@ -42,9 +42,11 @@ sha2 = { workspace = true }
@@ -1786,7 +2190,7 @@ index 3bdedff273fe66ef2d5da55f1d2c55a0db85b740..48c2c6783cb1e116f3df7cf2472c9706
  x25519-dalek = { workspace = true }
  chacha20poly1305 = { workspace = true }
 diff --git a/crates/proxy/src/anytls/mod.rs b/crates/proxy/src/anytls/mod.rs
-index 58c41da5ffcecd633d1c5e462ceb3dd1be2d7547..407ed3c350842054a0d71fcda848bb50e6f7e4bd 100644
+index 58c41da..407ed3c 100644
 --- a/crates/proxy/src/anytls/mod.rs
 +++ b/crates/proxy/src/anytls/mod.rs
 @@ -130,17 +130,28 @@ fn interval(seconds: u32) -> Duration {
@@ -1851,7 +2255,7 @@ index 58c41da5ffcecd633d1c5e462ceb3dd1be2d7547..407ed3c350842054a0d71fcda848bb50
 +    Ok(Arc::new(build_node(def, opts, ctx)?))
  }
 diff --git a/crates/proxy/src/anytls/tests.rs b/crates/proxy/src/anytls/tests.rs
-index 12867c035e3fee24a375815e69554b9ca9c0847a..af6c16ef080bc66f1722028546a24e8988abfde2 100644
+index 12867c0..af6c16e 100644
 --- a/crates/proxy/src/anytls/tests.rs
 +++ b/crates/proxy/src/anytls/tests.rs
 @@ -10,16 +10,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2029,7 +2433,7 @@ index 12867c035e3fee24a375815e69554b9ca9c0847a..af6c16ef080bc66f1722028546a24e89
 +}
 diff --git a/crates/proxy/src/blackstone.rs b/crates/proxy/src/blackstone.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e6acab92970ab58b491efb3fa950ed4fa6534bb8
+index 0000000..e6acab9
 --- /dev/null
 +++ b/crates/proxy/src/blackstone.rs
 @@ -0,0 +1,365 @@
@@ -2400,7 +2804,7 @@ index 0000000000000000000000000000000000000000..e6acab92970ab58b491efb3fa950ed4f
 +mod tests;
 diff --git a/crates/proxy/src/blackstone/tests.rs b/crates/proxy/src/blackstone/tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..a3a319b5b9c79aea555bdea5a1db75d6092215bc
+index 0000000..a3a319b
 --- /dev/null
 +++ b/crates/proxy/src/blackstone/tests.rs
 @@ -0,0 +1,110 @@
@@ -2515,7 +2919,7 @@ index 0000000000000000000000000000000000000000..a3a319b5b9c79aea555bdea5a1db75d6
 +    .unwrap();
 +}
 diff --git a/crates/proxy/src/build.rs b/crates/proxy/src/build.rs
-index 4b35bac40e598766ca0a1097dc18b58d8e5f1a7d..f5e7f64e0b1765ecd1e9dcdb9c4eb14e1cec664f 100644
+index 4b35bac..f5e7f64 100644
 --- a/crates/proxy/src/build.rs
 +++ b/crates/proxy/src/build.rs
 @@ -12,7 +12,10 @@ use crate::reject::Reject;
@@ -2542,7 +2946,7 @@ index 4b35bac40e598766ca0a1097dc18b58d8e5f1a7d..f5e7f64e0b1765ecd1e9dcdb9c4eb14e
          ProxyKind::Hysteria2(opts) => crate::hysteria2::build(def, opts, ctx),
          ProxyKind::Tuic(opts) => crate::tuic::build(def, opts, ctx),
 diff --git a/crates/proxy/src/capabilities.rs b/crates/proxy/src/capabilities.rs
-index f260d03e0bf5a6b43010596b2e068f57df1f64d4..dda8678a49a12b00b789c1b315e8063ac19da827 100644
+index f260d03..dda8678 100644
 --- a/crates/proxy/src/capabilities.rs
 +++ b/crates/proxy/src/capabilities.rs
 @@ -40,8 +40,10 @@ mod tests {
@@ -2558,7 +2962,7 @@ index f260d03e0bf5a6b43010596b2e068f57df1f64d4..dda8678a49a12b00b789c1b315e8063a
              "hysteria2" => json!({"password": "p"}),
              "tuic" => json!({"uuid": "b831381d-6324-4d53-ad4f-8cda48b30811", "password": "p"}),
 diff --git a/crates/proxy/src/lib.rs b/crates/proxy/src/lib.rs
-index 30e01685a0534eca242c21f5e5726212017274f6..17100e3f2a1fb8bf88f01fbe824ab2f37970e209 100644
+index 30e0168..17100e3 100644
 --- a/crates/proxy/src/lib.rs
 +++ b/crates/proxy/src/lib.rs
 @@ -2,6 +2,7 @@
@@ -2587,7 +2991,7 @@ index 30e01685a0534eca242c21f5e5726212017274f6..17100e3f2a1fb8bf88f01fbe824ab2f3
  mod testing;
 diff --git a/crates/proxy/src/ninja/core.rs b/crates/proxy/src/ninja/core.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..16963d7646715526a2f782623dafb50c9252045e
+index 0000000..16963d7
 --- /dev/null
 +++ b/crates/proxy/src/ninja/core.rs
 @@ -0,0 +1,206 @@
@@ -2799,7 +3203,7 @@ index 0000000000000000000000000000000000000000..16963d7646715526a2f782623dafb50c
 +}
 diff --git a/crates/proxy/src/ninja/crypto.rs b/crates/proxy/src/ninja/crypto.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..a3c4d4f11dce67919454aebd5028ef4d5fd43052
+index 0000000..a3c4d4f
 --- /dev/null
 +++ b/crates/proxy/src/ninja/crypto.rs
 @@ -0,0 +1,226 @@
@@ -3031,7 +3435,7 @@ index 0000000000000000000000000000000000000000..a3c4d4f11dce67919454aebd5028ef4d
 +}
 diff --git a/crates/proxy/src/ninja/mod.rs b/crates/proxy/src/ninja/mod.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..4dee3424e57902b590e7782609050639c8000f18
+index 0000000..4dee342
 --- /dev/null
 +++ b/crates/proxy/src/ninja/mod.rs
 @@ -0,0 +1,160 @@
@@ -3197,7 +3601,7 @@ index 0000000000000000000000000000000000000000..4dee3424e57902b590e7782609050639
 +mod tests;
 diff --git a/crates/proxy/src/ninja/pass.rs b/crates/proxy/src/ninja/pass.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..80c296f303382c5d057b6df02357b3f429e99081
+index 0000000..80c296f
 --- /dev/null
 +++ b/crates/proxy/src/ninja/pass.rs
 @@ -0,0 +1,165 @@
@@ -3368,7 +3772,7 @@ index 0000000000000000000000000000000000000000..80c296f303382c5d057b6df02357b3f4
 +}
 diff --git a/crates/proxy/src/ninja/record.rs b/crates/proxy/src/ninja/record.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..8717ba2ce18c82592048f6f577ed964f2ef99fe0
+index 0000000..8717ba2
 --- /dev/null
 +++ b/crates/proxy/src/ninja/record.rs
 @@ -0,0 +1,291 @@
@@ -3665,7 +4069,7 @@ index 0000000000000000000000000000000000000000..8717ba2ce18c82592048f6f577ed964f
 +}
 diff --git a/crates/proxy/src/ninja/tests.rs b/crates/proxy/src/ninja/tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b8394c7c3ad6648d1b4ab5cb3d4ce4df114b726b
+index 0000000..b8394c7
 --- /dev/null
 +++ b/crates/proxy/src/ninja/tests.rs
 @@ -0,0 +1,422 @@
@@ -4091,8 +4495,167 @@ index 0000000000000000000000000000000000000000..b8394c7c3ad6648d1b4ab5cb3d4ce4df
 +}
 +
 +mod relay;
+diff --git a/crates/proxy/src/ninja/tests/relay.rs b/crates/proxy/src/ninja/tests/relay.rs
+new file mode 100644
+index 0000000..2bc645f
+--- /dev/null
++++ b/crates/proxy/src/ninja/tests/relay.rs
+@@ -0,0 +1,153 @@
++use concord_common::{ConnEnd, ConnStep, ConnTiming, EndReason, Initiator};
++use concord_config::{ProxyParse, parse_proxy};
++use concord_net::{Meter, RelayEnd, relay};
++use concord_tls::TrustStore;
++use serde_json::json;
++use tokio::net::TcpListener;
++use tokio_util::sync::CancellationToken;
++
++use super::*;
++
++const UPLOAD: &[u8] = b"loopback only";
++const DOWNLOAD: &[u8] = b"go down then down";
++
++struct TestMeter;
++
++impl Meter for TestMeter {
++    fn on_upload(&self, _: u64) {}
++    fn on_download(&self, _: u64) {}
++}
++
++fn tls_server() -> (tokio_rustls::TlsAcceptor, Arc<TrustStore>) {
++    let cert = rcgen::generate_simple_self_signed(vec!["relay.example.test".into()]).unwrap();
++    let cert_der = cert.cert.der().clone();
++    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
++    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
++        rustls::crypto::aws_lc_rs::default_provider(),
++    ))
++    .with_safe_default_protocol_versions()
++    .unwrap()
++    .with_no_client_auth()
++    .with_single_cert(vec![cert_der.clone()], key.into())
++    .unwrap();
++    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
++    (
++        tokio_rustls::TlsAcceptor::from(Arc::new(config)),
++        TrustStore::new(b"", vec![cert_der]),
++    )
++}
++
++async fn run_relay(browser: bool, reply: &[u8], error: Option<&str>) {
++    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let port = listener.local_addr().unwrap().port();
++    let (acceptor, trust) = tls_server();
++    let fingerprint = if browser { "chrome" } else { "golang" };
++    let node = json!({"name":"fixture", "type":"ninja", "server":"127.0.0.1", "port":port,
++        "method":"aes-128-gcm", "password":"test-main", "node_password":"test-node", "tls":true,
++        "network":"tcp", "servername":"relay.example.test", "udp":true, "pass":true,
++        "client-fingerprint":fingerprint, "skip-cert-verify":browser,
++        "pass-opts":{"password":"test-pass", "padding_mode":"min", "padding_min":5},
++        "ws-opts":{"path":"/should-not-be-used"}});
++    let ProxyParse::Ok(def) = parse_proxy(node.as_object().unwrap(), &Default::default()).unwrap()
++    else {
++        panic!("Ninja fixture was quarantined");
++    };
++    let outbound = crate::build_outbound(&def, &BuildCtx::new(trust)).unwrap();
++    assert!(!outbound.info().udp);
++    assert_eq!(outbound.info().kind.wire_name(), "Ninja");
++    let env = crate::testing::test_env();
++    let timing = ConnTiming::start();
++    let cx = DialCx::new(&env, Initiator::Other, None).with_trace(Some(&timing));
++    let dst = Address::new(TARGET, 443);
++    assert!(
++        matches!(outbound.associate(&cx, &dst).await, Err(err) if err.kind() == io::ErrorKind::Unsupported)
++    );
++
++    let server = async {
++        let (raw, _) = listener.accept().await.unwrap();
++        let mut tls = acceptor.accept(raw).await.unwrap();
++        assert_eq!(tls.get_ref().1.server_name(), Some("relay.example.test"));
++        assert_eq!(tls.get_ref().1.alpn_protocol(), Some(&b"http/1.1"[..]));
++        let method = NinjaMethod::Aes128Gcm;
++        let (payload, frames) = request_records(
++            &mut tls,
++            keys(method),
++            Some(pass(method, "test-pass").0),
++            Some(1),
++        )
++        .await;
++        assert_eq!(payload, UPLOAD);
++        assert_eq!(frames.len(), 1);
++        tls.write_all(reply).await.unwrap();
++        tls.shutdown().await.unwrap();
++        // A successful half-close allows the client to send its own close_notify.
++        if error.is_none() {
++            assert_eq!(tls.read(&mut [0]).await.unwrap(), 0);
++        }
++    };
++    let (local, mut application) = duplex(31);
++    let forwarding = async {
++        let mut stream = outbound.connect(&cx, &dst).await.unwrap();
++        assert!(stream.needs_handshake());
++        assert!(stream.tcp().is_none() && stream.direct().is_none());
++        assert!(timing.get(ConnStep::Connected).unwrap() <= timing.get(ConnStep::Tls).unwrap());
++        relay(
++            Box::new(local),
++            stream,
++            &TestMeter,
++            &CancellationToken::new(),
++        )
++        .await
++    };
++    let application = async {
++        application.write_all(UPLOAD).await.unwrap();
++        // Do not half-close until a response (or the relay's EOF following an error) arrives.
++        let mut received = Vec::new();
++        application.read_to_end(&mut received).await.unwrap();
++        application.shutdown().await.unwrap();
++        received
++    };
++    let ((), outcome, received) = tokio::join!(server, forwarding, application);
++    assert_eq!(outcome.upload, UPLOAD.len() as u64);
++    if let Some(message) = error {
++        let RelayEnd::Error(err) = outcome.end else {
++            panic!("expected a Ninja response error, got {:?}", outcome.end);
++        };
++        let end = ConnEnd::of_error(&err);
++        assert_eq!(end.reason, EndReason::Error);
++        assert_eq!(end.message, message);
++        assert_eq!(outcome.download, 0);
++        assert!(received.is_empty());
++    } else {
++        assert!(matches!(outcome.end, RelayEnd::Eof));
++        assert_eq!(outcome.download, DOWNLOAD.len() as u64);
++        assert_eq!(received, DOWNLOAD);
++    }
++}
++
++#[tokio::test]
++async fn ninja_tcp_tls_pass_relay_preserves_upload_and_response() {
++    let (_, reply) = vector();
++    for browser in [false, true] {
++        bounded(run_relay(browser, &reply, None)).await;
++    }
++}
++
++#[tokio::test]
++async fn ninja_tcp_tls_pass_relay_reports_early_close_and_authentication() {
++    let (_, reply) = vector();
++    let mut corrupt = reply;
++    corrupt[PASS_SALT_LEN] ^= 1;
++    bounded(run_relay(
++        true,
++        &[],
++        Some("ninja: Pass peer closed before response salt"),
++    ))
++    .await;
++    bounded(run_relay(
++        true,
++        &corrupt,
++        Some("ninja: Pass header authentication failed"),
++    ))
++    .await;
++}
 diff --git a/crates/proxy/src/node.rs b/crates/proxy/src/node.rs
-index 379548dc02a0e110ada0a1a6bf251dfacd89edbe..189b8fa5ec1dca954b86fa8e9cb7766667b3c54a 100644
+index 379548d..189b8fa 100644
 --- a/crates/proxy/src/node.rs
 +++ b/crates/proxy/src/node.rs
 @@ -95,7 +95,7 @@ impl Egress {
@@ -4105,7 +4668,7 @@ index 379548dc02a0e110ada0a1a6bf251dfacd89edbe..189b8fa5ec1dca954b86fa8e9cb77666
          cx.mark(ConnStep::Connected);
          Ok(stream)
 diff --git a/crates/proxy/src/ss/mod.rs b/crates/proxy/src/ss/mod.rs
-index 2dbd7dc61f1e590cfaf7f04237482e77140a34e7..de1fd10b3fc8b624523705c570303044d74de54d 100644
+index 2dbd7dc..de1fd10 100644
 --- a/crates/proxy/src/ss/mod.rs
 +++ b/crates/proxy/src/ss/mod.rs
 @@ -2,6 +2,7 @@ mod chunk;
@@ -4219,7 +4782,7 @@ index 2dbd7dc61f1e590cfaf7f04237482e77140a34e7..de1fd10b3fc8b624523705c570303044
  
 diff --git a/crates/proxy/src/ss/viewturbo.rs b/crates/proxy/src/ss/viewturbo.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3ffac037eb89dd68dcefc7676ad08a56fe3dcfd0
+index 0000000..3ffac03
 --- /dev/null
 +++ b/crates/proxy/src/ss/viewturbo.rs
 @@ -0,0 +1,196 @@
@@ -4421,7 +4984,7 @@ index 0000000000000000000000000000000000000000..3ffac037eb89dd68dcefc7676ad08a56
 +mod tests;
 diff --git a/crates/proxy/src/ss/viewturbo/tests.rs b/crates/proxy/src/ss/viewturbo/tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..f9ca7b8646260cc1fb6d0b1b2720c81e7ba66038
+index 0000000..f9ca7b8
 --- /dev/null
 +++ b/crates/proxy/src/ss/viewturbo/tests.rs
 @@ -0,0 +1,374 @@
@@ -4800,7 +5363,7 @@ index 0000000000000000000000000000000000000000..f9ca7b8646260cc1fb6d0b1b2720c81e
 +    .unwrap();
 +}
 diff --git a/crates/proxy/src/trojan.rs b/crates/proxy/src/trojan.rs
-index b9e21945d20afac61e902c22a92ac045ae668ced..edaf865509dacd28feff2bd094d1ed648f786b16 100644
+index b9e2194..edaf865 100644
 --- a/crates/proxy/src/trojan.rs
 +++ b/crates/proxy/src/trojan.rs
 @@ -6,6 +6,7 @@ use concord_common::{
@@ -4871,7 +5434,7 @@ index b9e21945d20afac61e902c22a92ac045ae668ced..edaf865509dacd28feff2bd094d1ed64
          let dst = Address::new("example.com", 53);
 diff --git a/crates/proxy/src/trojan_fastup_tests.rs b/crates/proxy/src/trojan_fastup_tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..364925dd5ae2c0a85b4fc284790e9b8ac2a50a4d
+index 0000000..364925d
 --- /dev/null
 +++ b/crates/proxy/src/trojan_fastup_tests.rs
 @@ -0,0 +1,141 @@
@@ -5018,7 +5581,7 @@ index 0000000000000000000000000000000000000000..364925dd5ae2c0a85b4fc284790e9b8a
 +}
 diff --git a/crates/proxy/src/x365.rs b/crates/proxy/src/x365.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..a236ea785a08f6968081d757847b222771836055
+index 0000000..a236ea7
 --- /dev/null
 +++ b/crates/proxy/src/x365.rs
 @@ -0,0 +1,306 @@
@@ -5330,7 +5893,7 @@ index 0000000000000000000000000000000000000000..a236ea785a08f6968081d757847b2227
 +}
 diff --git a/crates/proxy/testdata/ninja-go-aes128-pass.hex b/crates/proxy/testdata/ninja-go-aes128-pass.hex
 new file mode 100644
-index 0000000000000000000000000000000000000000..29cbbb79245410329dac650a708866fc32a2a10f
+index 0000000..29cbbb7
 --- /dev/null
 +++ b/crates/proxy/testdata/ninja-go-aes128-pass.hex
 @@ -0,0 +1,6 @@
@@ -5341,7 +5904,7 @@ index 0000000000000000000000000000000000000000..29cbbb79245410329dac650a708866fc
 +6efb6f1b2458f03e23ae57eb713d926510e02fbc070fafcefb117df4e7aa29a65a2470a05fc5c1b19bc68d708d7589c639ce76b93636c8dbee2ed59a2b953cf130639b80ab46a3bb404166d42401b5a9d86f382c74127be3dca469373393c2a3a91d6f2e27c311c12a2a1ebe5f997408a6a04a13158d3a75e7257109c343356a3f5c8b2723b3589d8650552440c03050984af0a30a78e3048cfca001b4c9e550a17a0b90fcc2d89b9011dc3969accdf85090feadfe2e0d6f920dac83125adf008bd5dae07a311d9e43a3fb7e10db9283781cfdae389eef776d0b2aa0a046a21f4bc77dbf3181abfbadb1685fe73d8d079f266913be0184747101fd19be0fa189d8a33b8052d6cfdbbf9d9bc135c26923f9560a34f713ab299524d0c5de33269b0ff641d2c3f5907b3b27bff16cacfe1be37599b13289dd437ca24cbca26a8a2aa77326e614f716c0d244a82b18a5097693ac9ea3793d120f13e224ddb4987b8a790aba5b1e7bcd1cd95b7dcacb5593ad45bafb0b82b67a678814eded58a778f6b140754406cfe70f7b8dc91e4582bdcfb2cd2283032a748ac550e7d6f9c28e0fa70ce860962ebb4caf38e8e0feb06f54d76067c8c0e91d7a1929bc9710bf4e09962001e20013efb43cc1fc9ccd2df2eb7abd9a9b7d57a9b32d1795ea610950ca460cd1b2f310646e25b7e50669bdc286e68f43c16e0a652d6ba6380a6e41fe14c2d986a3d4a428cc8d58a78871098c0998891d076475233373e8dca3af7a625b10a138cd426a4f34739decc4616920a4f14839477aea3ee14197d7e84a9349effa8d8bb56599ff19789e5058fd23b0e62ba90da47f304a34e70ef1856fb15f6cb7ae7013b1e0e74b2587a1d6f85d5e97827bb9ffe27ce14299d4e326bcd570c2029a145f3edc4b50241762dbcc548dcaecf38ffb37fd22be8901517fe9e7139236d33f5b216b31b953cc5491c652758b1eb14dc7c28b6b7fd20e3664a8cfe2eda0e59b34bfdca9f7635e0fb7f9b342996b7f2350e6c9a91e315376cfa947f110e8fa92b535c758a36e634fef2d03b11ef1adf2d688034b69a959b2f076b1df0df0c298c2
 +397d2f78b9820ee928041d9ab3955220abe2013f30d185f249fca2dddf60825ad974f9f55b258879094784eed7ba3c095c253e60f964d65236331ba67007c89e14b1b6ef9ae089224f9446dcfa190597e1381896d7875abc458da3640f193afba8e243606da6f80eabadc099f1ff92dd3dfa761941f513fae834c42e2de295443af1d300486c25c715e360fbb308d2ddb913cfd47bc8fb4e5ba4d52c17e0d3e6d384d47d5a73316aa723ca851a4d8b8542aa6b980c5aaa5aaa48795767f2e8aa4b4cb4476d46b3ee24e296d3cc30cc9fa886707e3135aabe124f4b177b00def5025c600ccfdea94819313f0af1b24e29c087c1e8a7dfa44af7f6f7a0484d4596f04e2bb01e83d76223285936e22035d75968038cfc05a1f3662518a774a8371801da06de25d465624ba1ec29e1760cc3784dafed351889545aa77e68e11e79201798b8f5fec8f43d814485df0a20e4458eb03466bbf4b5b55c1ce9b936d0d06a771044382b52b5b691d8e3a898c8dc66a0961f9584a10a3077dd816fb04d2103bfdebcd799a8d56a09e11e11193fe080f61bd6eaea2b121584365da61f6ecb52718f9554e57bf81b6e7f5d72e03352d7f5d9dc0c2c8dfe8ae10253c21c69f9428d061446a5b266a303548ac0cc57ca123d188a02d8f6ca93d3803765cae52f98966843a7973539b325dec0
 diff --git a/crates/transport/Cargo.toml b/crates/transport/Cargo.toml
-index c1b802e18f437f80d7cdae8818d3623dce112668..ec9c4005bf8b1b2aa9bfd96488e0d92e3ea2a69d 100644
+index c1b802e..ec9c400 100644
 --- a/crates/transport/Cargo.toml
 +++ b/crates/transport/Cargo.toml
 @@ -26,13 +26,13 @@ bytes = { workspace = true }
@@ -5360,7 +5923,7 @@ index c1b802e18f437f80d7cdae8818d3623dce112668..ec9c4005bf8b1b2aa9bfd96488e0d92e
  rustls = { workspace = true }
  tokio-rustls = { workspace = true }
 diff --git a/crates/transport/src/lib.rs b/crates/transport/src/lib.rs
-index fc5595b01d0cd18a3aeb3b3223df61d89adfa6f2..25baef7f173920c1bd07165a1ac6ac3d4fc9848f 100644
+index fc5595b..25baef7 100644
 --- a/crates/transport/src/lib.rs
 +++ b/crates/transport/src/lib.rs
 @@ -78,6 +78,9 @@ pub fn shadow_tls_dial(dial: DialFn, client: Arc<ShadowTlsClient>, host: String)
@@ -5384,7 +5947,7 @@ index fc5595b01d0cd18a3aeb3b3223df61d89adfa6f2..25baef7f173920c1bd07165a1ac6ac3d
                      h2_transport::connect(stream, opts, &self.tasks).await?
                  }
 diff --git a/crates/transport/src/ws/mod.rs b/crates/transport/src/ws/mod.rs
-index ba2a3ca5c435501ee2459b69b43362932fff5c9f..768969a6d974f71530e3f853c02f7a4415345f5f 100644
+index ba2a3ca..768969a 100644
 --- a/crates/transport/src/ws/mod.rs
 +++ b/crates/transport/src/ws/mod.rs
 @@ -1,6 +1,9 @@
@@ -5399,7 +5962,7 @@ index ba2a3ca5c435501ee2459b69b43362932fff5c9f..768969a6d974f71530e3f853c02f7a44
  use std::pin::Pin;
 diff --git a/crates/transport/src/ws/ninja.rs b/crates/transport/src/ws/ninja.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ded5ba7a076b6b63f3c6c7b6cd0e50a72788108a
+index 0000000..ded5ba7
 --- /dev/null
 +++ b/crates/transport/src/ws/ninja.rs
 @@ -0,0 +1,94 @@
@@ -5498,7 +6061,7 @@ index 0000000000000000000000000000000000000000..ded5ba7a076b6b63f3c6c7b6cd0e50a7
 +    }
 +}
 diff --git a/docs/compatibility.md b/docs/compatibility.md
-index 5ab84fc9e94905263ff8e14d6afb7fb103bb53ac..bb206b2c2b75fcc4f5d60f65072fe502660f81b1 100644
+index 5ab84fc..bb206b2 100644
 --- a/docs/compatibility.md
 +++ b/docs/compatibility.md
 @@ -194,6 +194,19 @@ paths, fields, status codes, `Authorization: Bearer` secret and CORS. The differ
@@ -5522,7 +6085,7 @@ index 5ab84fc9e94905263ff8e14d6afb7fb103bb53ac..bb206b2c2b75fcc4f5d60f65072fe502
    rejected when the node is built, and padding statistics are approximated.
  - **Hysteria2 `realm-opts`:** works against mihomo's `hysteria2-realm` listener, including through two NATs; it speaks
 diff --git a/schema/config-schema.json b/schema/config-schema.json
-index f4bcfacda34f57319e16950fa06f6193f814ec72..0b04f21fbc1d6048b32aa09e109a38c324002e2e 100644
+index f4bcfac..0b04f21 100644
 --- a/schema/config-schema.json
 +++ b/schema/config-schema.json
 @@ -494,6 +494,9 @@
@@ -5536,7 +6099,7 @@ index f4bcfacda34f57319e16950fa06f6193f814ec72..0b04f21fbc1d6048b32aa09e109a38c3
        "masque",
        "hysteria",
 diff --git a/xtask/ratchets.txt b/xtask/ratchets.txt
-index fe4f91c45e9c59a235373474cf859f6dd961498c..730e0939963ebcd6b1e0c2d6104da0fec46415cc 100644
+index fe4f91c..730e093 100644
 --- a/xtask/ratchets.txt
 +++ b/xtask/ratchets.txt
 @@ -1,13 +1,13 @@
@@ -5556,212 +6119,3 @@ index fe4f91c45e9c59a235373474cf859f6dd961498c..730e0939963ebcd6b1e0c2d6104da0fe
  fn-lines crates/config/src/share_link/decode.rs::decode_vmess 172
  fn-lines crates/config/src/share_link/decode.rs::v_share_link 148
  fn-lines crates/dns/src/build.rs::Resolver::new 149
-diff --git a/crates/config/tests/x365_legacy.rs b/crates/config/tests/x365_legacy.rs
-new file mode 100644
-index 0000000000000000000000000000000000000000..fe82972ea7bfd33104885271dee6939eca83ba50
---- /dev/null
-+++ b/crates/config/tests/x365_legacy.rs
-@@ -0,0 +1,44 @@
-+use concord_config::proxy::{ProxyKind, Transport};
-+use concord_config::{Capabilities, ProxyParse, parse_proxy};
-+use serde_json::json;
-+
-+const UUID: &str = "01234567-89ab-4cde-8123-456789abcdef";
-+
-+fn example(kind: &str, uuid: &str, caps: &Capabilities) -> ProxyParse {
-+    let proxy = json!({
-+        "name": "example", "type": kind, "server": "relay.example.test", "port": 443,
-+        "uuid": uuid, "network": "xhttp", "tls": true,
-+        "xhttp-opts": {"host": "edge.example.test", "path": "/fixture", "mode": "stream-one"},
-+    });
-+    parse_proxy(proxy.as_object().unwrap(), caps).unwrap()
-+}
-+
-+#[test]
-+fn pre1_vless_marker_keeps_xhttp_and_selects_the_private_outbound() {
-+    let caps = Capabilities::full();
-+    let marked = format!("{UUID}#X365");
-+    for (kind, uuid, legacy) in [("vless", marked.as_str(), true), ("x365", UUID, false)] {
-+        let ProxyParse::Ok(def) = example(kind, uuid, &caps) else {
-+            panic!("x365 is supported");
-+        };
-+        let ProxyKind::X365(opts) = def.kind else {
-+            panic!("expected x365");
-+        };
-+        assert_eq!(opts.uuid, UUID);
-+        assert_eq!(opts.legacy_vless, legacy);
-+        assert!(matches!(opts.transport, Transport::Xhttp(_)));
-+    }
-+    let ProxyParse::Ok(def) = example("vless", UUID, &caps) else {
-+        panic!("VLESS is supported");
-+    };
-+    assert!(
-+        matches!(def.kind, ProxyKind::Vless(opts) if matches!(opts.transport, Transport::Xhttp(_)))
-+    );
-+
-+    let mut limited = caps;
-+    limited.proxy_types.retain(|kind| *kind != "x365");
-+    assert!(matches!(
-+        example("vless", &marked, &limited),
-+        ProxyParse::Quarantined { reason, .. } if reason.contains("x365")
-+    ));
-+}
-diff --git a/crates/proxy/src/ninja/tests/relay.rs b/crates/proxy/src/ninja/tests/relay.rs
-new file mode 100644
-index 0000000000000000000000000000000000000000..2bc645f21c84156a716cb440239cd7f695c4e8e5
---- /dev/null
-+++ b/crates/proxy/src/ninja/tests/relay.rs
-@@ -0,0 +1,153 @@
-+use concord_common::{ConnEnd, ConnStep, ConnTiming, EndReason, Initiator};
-+use concord_config::{ProxyParse, parse_proxy};
-+use concord_net::{Meter, RelayEnd, relay};
-+use concord_tls::TrustStore;
-+use serde_json::json;
-+use tokio::net::TcpListener;
-+use tokio_util::sync::CancellationToken;
-+
-+use super::*;
-+
-+const UPLOAD: &[u8] = b"loopback only";
-+const DOWNLOAD: &[u8] = b"go down then down";
-+
-+struct TestMeter;
-+
-+impl Meter for TestMeter {
-+    fn on_upload(&self, _: u64) {}
-+    fn on_download(&self, _: u64) {}
-+}
-+
-+fn tls_server() -> (tokio_rustls::TlsAcceptor, Arc<TrustStore>) {
-+    let cert = rcgen::generate_simple_self_signed(vec!["relay.example.test".into()]).unwrap();
-+    let cert_der = cert.cert.der().clone();
-+    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
-+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
-+        rustls::crypto::aws_lc_rs::default_provider(),
-+    ))
-+    .with_safe_default_protocol_versions()
-+    .unwrap()
-+    .with_no_client_auth()
-+    .with_single_cert(vec![cert_der.clone()], key.into())
-+    .unwrap();
-+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-+    (
-+        tokio_rustls::TlsAcceptor::from(Arc::new(config)),
-+        TrustStore::new(b"", vec![cert_der]),
-+    )
-+}
-+
-+async fn run_relay(browser: bool, reply: &[u8], error: Option<&str>) {
-+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-+    let port = listener.local_addr().unwrap().port();
-+    let (acceptor, trust) = tls_server();
-+    let fingerprint = if browser { "chrome" } else { "golang" };
-+    let node = json!({"name":"fixture", "type":"ninja", "server":"127.0.0.1", "port":port,
-+        "method":"aes-128-gcm", "password":"test-main", "node_password":"test-node", "tls":true,
-+        "network":"tcp", "servername":"relay.example.test", "udp":true, "pass":true,
-+        "client-fingerprint":fingerprint, "skip-cert-verify":browser,
-+        "pass-opts":{"password":"test-pass", "padding_mode":"min", "padding_min":5},
-+        "ws-opts":{"path":"/should-not-be-used"}});
-+    let ProxyParse::Ok(def) = parse_proxy(node.as_object().unwrap(), &Default::default()).unwrap()
-+    else {
-+        panic!("Ninja fixture was quarantined");
-+    };
-+    let outbound = crate::build_outbound(&def, &BuildCtx::new(trust)).unwrap();
-+    assert!(!outbound.info().udp);
-+    assert_eq!(outbound.info().kind.wire_name(), "Ninja");
-+    let env = crate::testing::test_env();
-+    let timing = ConnTiming::start();
-+    let cx = DialCx::new(&env, Initiator::Other, None).with_trace(Some(&timing));
-+    let dst = Address::new(TARGET, 443);
-+    assert!(
-+        matches!(outbound.associate(&cx, &dst).await, Err(err) if err.kind() == io::ErrorKind::Unsupported)
-+    );
-+
-+    let server = async {
-+        let (raw, _) = listener.accept().await.unwrap();
-+        let mut tls = acceptor.accept(raw).await.unwrap();
-+        assert_eq!(tls.get_ref().1.server_name(), Some("relay.example.test"));
-+        assert_eq!(tls.get_ref().1.alpn_protocol(), Some(&b"http/1.1"[..]));
-+        let method = NinjaMethod::Aes128Gcm;
-+        let (payload, frames) = request_records(
-+            &mut tls,
-+            keys(method),
-+            Some(pass(method, "test-pass").0),
-+            Some(1),
-+        )
-+        .await;
-+        assert_eq!(payload, UPLOAD);
-+        assert_eq!(frames.len(), 1);
-+        tls.write_all(reply).await.unwrap();
-+        tls.shutdown().await.unwrap();
-+        // A successful half-close allows the client to send its own close_notify.
-+        if error.is_none() {
-+            assert_eq!(tls.read(&mut [0]).await.unwrap(), 0);
-+        }
-+    };
-+    let (local, mut application) = duplex(31);
-+    let forwarding = async {
-+        let mut stream = outbound.connect(&cx, &dst).await.unwrap();
-+        assert!(stream.needs_handshake());
-+        assert!(stream.tcp().is_none() && stream.direct().is_none());
-+        assert!(timing.get(ConnStep::Connected).unwrap() <= timing.get(ConnStep::Tls).unwrap());
-+        relay(
-+            Box::new(local),
-+            stream,
-+            &TestMeter,
-+            &CancellationToken::new(),
-+        )
-+        .await
-+    };
-+    let application = async {
-+        application.write_all(UPLOAD).await.unwrap();
-+        // Do not half-close until a response (or the relay's EOF following an error) arrives.
-+        let mut received = Vec::new();
-+        application.read_to_end(&mut received).await.unwrap();
-+        application.shutdown().await.unwrap();
-+        received
-+    };
-+    let ((), outcome, received) = tokio::join!(server, forwarding, application);
-+    assert_eq!(outcome.upload, UPLOAD.len() as u64);
-+    if let Some(message) = error {
-+        let RelayEnd::Error(err) = outcome.end else {
-+            panic!("expected a Ninja response error, got {:?}", outcome.end);
-+        };
-+        let end = ConnEnd::of_error(&err);
-+        assert_eq!(end.reason, EndReason::Error);
-+        assert_eq!(end.message, message);
-+        assert_eq!(outcome.download, 0);
-+        assert!(received.is_empty());
-+    } else {
-+        assert!(matches!(outcome.end, RelayEnd::Eof));
-+        assert_eq!(outcome.download, DOWNLOAD.len() as u64);
-+        assert_eq!(received, DOWNLOAD);
-+    }
-+}
-+
-+#[tokio::test]
-+async fn ninja_tcp_tls_pass_relay_preserves_upload_and_response() {
-+    let (_, reply) = vector();
-+    for browser in [false, true] {
-+        bounded(run_relay(browser, &reply, None)).await;
-+    }
-+}
-+
-+#[tokio::test]
-+async fn ninja_tcp_tls_pass_relay_reports_early_close_and_authentication() {
-+    let (_, reply) = vector();
-+    let mut corrupt = reply;
-+    corrupt[PASS_SALT_LEN] ^= 1;
-+    bounded(run_relay(
-+        true,
-+        &[],
-+        Some("ninja: Pass peer closed before response salt"),
-+    ))
-+    .await;
-+    bounded(run_relay(
-+        true,
-+        &corrupt,
-+        Some("ninja: Pass header authentication failed"),
-+    ))
-+    .await;
-+}

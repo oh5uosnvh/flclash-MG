@@ -227,6 +227,12 @@ Object? _readSidebarExpanded(Map<dynamic, dynamic> json, String key) {
   return json.containsKey(key) ? json[key] : json['showLabel'];
 }
 
+int _delayTestConcurrencyFromJson(Object? value) {
+  return value is int && delayTestConcurrencyOptions.contains(value)
+      ? value
+      : defaultDelayTestConcurrency;
+}
+
 Object? _readTabAnimation(Map<dynamic, dynamic> json, String key) {
   if (json.containsKey(key)) {
     return json[key];
@@ -276,6 +282,9 @@ abstract class AppSettingProps with _$AppSettingProps {
     @Default(false) bool openLogs,
     @Default(true) bool closeConnections,
     @Default(defaultDelayTestTimeout) int delayTestTimeout,
+    @Default(defaultDelayTestConcurrency)
+    @JsonKey(fromJson: _delayTestConcurrencyFromJson)
+    int delayTestConcurrency,
     @Default(TabAnimation.fade)
     @JsonKey(readValue: _readTabAnimation)
     TabAnimation tabAnimation,
