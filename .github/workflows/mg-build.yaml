@@ -144,6 +144,10 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then release_args=(--env stable --tag "$GITHUB_REF_NAME"); fi
           dart tool/package.dart android --mg --arch arm64 --targets apk --build-number "$GITHUB_RUN_NUMBER" "${release_args[@]}" --dry-run
           dart tool/package.dart windows --mg --arch amd64 --targets zip --build-number "$GITHUB_RUN_NUMBER" "${release_args[@]}" --dry-run
+      - name: Prepare verified SQLite assets
+        env:
+          MG_PACKAGE_TARGET: ${{ matrix.target }}
+        run: bash .github/scripts/prepare-mg-sqlite.sh "$MG_PACKAGE_TARGET"
       - name: Test MG import, connection settings, profile cards, and delay scheduling
         if: runner.os == 'Linux'
         run: |
