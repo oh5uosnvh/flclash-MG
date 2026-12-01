@@ -1,7 +1,12 @@
+import 'dart:convert';
+
+import 'package:fl_clash/common/javascript.dart';
+import 'package:fl_clash/common/managed_conversion_runtime.dart';
 import 'package:fl_clash/common/preferences.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/views/config/managed_templates.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:prism_ui/sheet_header.dart';
@@ -35,6 +40,13 @@ void main() {
         final header = find.byType(SheetToolBar);
         final field = find.byType(EditableText);
         final editor = tester.widget<EditableText>(field);
+        if (title == '转换脚本') {
+          expect(
+            editor.controller.text,
+            await rootBundle.loadString(managedConversionAsset),
+          );
+          expect(editor.controller.text, contains('function parseBlackstone('));
+        }
         final save = find.descendant(
           of: header,
           matching: find.byGlyph(AppGlyphs.check),
@@ -89,9 +101,19 @@ void main() {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    const initial = 'version: 1\n# current script\n';
-    const updated = 'version: 1\n# edited script\n';
-    SharedPreferences.setMockInitialValues({'managedProfile.script': initial});
+    const initial = 'function main(input) { return input; }';
+    const updated = 'function main(input) { return { ...input }; }';
+    final evaluator = scriptEvaluator;
+    addTearDown(() => scriptEvaluator = evaluator);
+    final phases = <String>[];
+    scriptEvaluator = ({required script, required config}) async {
+      if (script != updated) throw StateError('Script failed');
+      phases.add((jsonDecode(config) as Map)['phase'] as String);
+      return config;
+    };
+    SharedPreferences.setMockInitialValues({
+      'managedProfile.conversionJavaScript': initial,
+    });
     await tester.runAsync(preferences.rebind);
     await tester.pumpWidget(
       TestApp(
@@ -105,10 +127,22 @@ void main() {
     await tester.pumpAndSettle();
     final field = find.byType(EditableText);
     expect(tester.widget<EditableText>(field).controller.text, initial);
+    await tester.enterText(field, 'not a function');
+    await tester.tap(find.byGlyph(AppGlyphs.check));
+    await tester.pumpAndSettle();
+    expect(field, findsOneWidget);
+    expect(
+      await preferences.getManagedSetting('conversionJavaScript'),
+      initial,
+    );
     await tester.enterText(field, updated);
     await tester.tap(find.byGlyph(AppGlyphs.check));
     await tester.pumpAndSettle();
     expect(field, findsNothing);
-    expect(await preferences.getManagedSetting('script'), updated);
+    expect(phases, ['links', 'nodes']);
+    expect(
+      await preferences.getManagedSetting('conversionJavaScript'),
+      updated,
+    );
   });
 }

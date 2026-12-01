@@ -14,6 +14,12 @@ class ManagedProfileLabels {
   String get flags => _zh ? '旗帜映射' : 'Flag mapping';
   String get sort => _zh ? '自定义排序' : 'Custom sort order';
   String get conversionScript => _zh ? '转换脚本' : 'Conversion script';
+  String get chooseScript =>
+      _zh ? '导入 JavaScript 文件' : 'Import JavaScript file';
+  String get resetScript => _zh ? '载入内置脚本' : 'Restore built-in script';
+  String get scriptSaveFailed => _zh
+      ? '脚本未保存。请检查 JavaScript 和 main 函数的输出。'
+      : 'Script not saved. Check the JavaScript and the output from main.';
   String get chooseYaml => _zh ? '选择 YAML 文件' : 'Choose YAML file';
   String get yamlOnly =>
       _zh ? '请选择 .yaml 或 .yml 文件。' : 'Choose a .yaml or .yml file.';

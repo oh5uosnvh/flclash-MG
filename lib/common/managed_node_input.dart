@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:fl_clash/common/managed_conversion_runtime.dart';
 import 'package:fl_clash/common/managed_conversion_script.dart';
 import 'package:yaml/yaml.dart';
 
@@ -18,10 +19,33 @@ Future<ManagedNodeInput> readManagedNodeInput(
   String text,
   Future<List<Map<String, dynamic>>> Function(String contents) convertNative, {
   ManagedConversionScript script = ManagedConversionScript.empty,
+  ManagedConversionRuntime? runtime,
 }) async {
-  final reader = _InputReader(convertNative, script);
+  final reader = _InputReader(convertNative, script, runtime);
   await reader.readText(text, 0);
-  return ManagedNodeInput(nodes: reader.nodes, skipped: reader.skipped);
+  if (runtime == null || reader.nodes.isEmpty) {
+    return ManagedNodeInput(nodes: reader.nodes, skipped: reader.skipped);
+  }
+  final transformed = await runtime.convertNodes(reader.nodes);
+  final valid = <_Node>[];
+  var invalid = 0;
+  for (final node in transformed) {
+    final copy = _copyMap(node);
+    if (copy != null && _validNode(copy)) {
+      valid.add(copy);
+    } else {
+      invalid++;
+    }
+  }
+  return ManagedNodeInput(
+    nodes: valid,
+    skipped:
+        reader.skipped +
+        invalid +
+        (reader.nodes.length > transformed.length
+            ? reader.nodes.length - transformed.length
+            : 0),
+  );
 }
 
 ManagedConversionScript parseManagedConversionScript(String text) =>
@@ -29,6 +53,19 @@ ManagedConversionScript parseManagedConversionScript(String text) =>
       text,
       supportedSchemes: {..._nativeSchemes, 'xhttp', 'heysocks'},
     );
+
+String migrateManagedConversionRules(String source, String yaml) {
+  final data = parseManagedConversionScript(yaml).migrationData;
+  if (data == null) return source;
+  const marker = 'const legacyRules = null;';
+  if (!source.contains(marker)) {
+    throw const FormatException('Conversion rule migration is unavailable.');
+  }
+  return source.replaceFirst(
+    marker,
+    'const legacyRules = JSON.parse(${jsonEncode(jsonEncode(data))});',
+  );
+}
 
 const _maxWrappers = 8;
 const _wrapperKeys = {
@@ -106,10 +143,11 @@ Object? _document(String text) {
 }
 
 class _InputReader {
-  _InputReader(this.convertNative, this.script);
+  _InputReader(this.convertNative, this.script, this.runtime);
 
   final Future<List<_Node>> Function(String contents) convertNative;
   final ManagedConversionScript script;
+  final ManagedConversionRuntime? runtime;
   final nodes = <_Node>[];
   int skipped = 0;
 
@@ -142,6 +180,8 @@ class _InputReader {
       }
     }
     String? section;
+    final batch = <String>[];
+    var batchSize = 0;
     for (final raw in lines) {
       final line = _cleanText(raw);
       if (_comment(line)) continue;
@@ -151,7 +191,36 @@ class _InputReader {
         continue;
       }
       if (section != null && section != 'server_local') continue;
-      await readLine(line);
+      if (runtime == null) {
+        await readLine(line);
+        continue;
+      }
+      if (_controls.hasMatch(line.replaceAll('\t', ''))) {
+        skipped++;
+        continue;
+      }
+      if (batch.isNotEmpty && batchSize + line.length > 256 * 1024) {
+        await _readScriptBatch(batch);
+        batch.clear();
+        batchSize = 0;
+      }
+      batch.add(line);
+      batchSize += line.length;
+    }
+    if (batch.isNotEmpty) await _readScriptBatch(batch);
+  }
+
+  Future<void> _readScriptBatch(List<String> batch) async {
+    final results = await runtime!.convertLinks([
+      for (final line in batch) ManagedConversionRuntime.link(line),
+    ]);
+    for (final result in results) {
+      if (result.link case (:final text, scheme: _)) {
+        await readLine(text);
+      } else {
+        final node = result.node;
+        addNode(node == null ? null : _copyMap(node));
+      }
     }
   }
 
@@ -200,7 +269,7 @@ class _InputReader {
 
   void addNode(_Node? node) {
     final transformed = node == null ? null : script.apply(node);
-    if (transformed != null && _validNode(transformed)) {
+    if (transformed != null && (runtime != null || _validNode(transformed))) {
       nodes.add(transformed);
     } else {
       skipped++;
@@ -222,7 +291,9 @@ class _InputReader {
       final rewritten = scheme == incoming
           ? line
           : '$scheme${line.substring(incoming.length)}';
-      final link = scheme == 'vless' ? _escapeX365Marker(rewritten) : rewritten;
+      final link = scheme == 'vless' && runtime == null
+          ? _escapeX365Marker(rewritten)
+          : rewritten;
       final uri = Uri.tryParse(link);
       final query = uri?.queryParametersAll;
       final envelope = query?['_clash_opts'];
@@ -231,7 +302,7 @@ class _InputReader {
         return;
       }
       if (scheme == 'xhttp' || scheme == 'heysocks') {
-        addNode(uri == null ? null : _blackstoneUri(uri));
+        addNode(uri == null || runtime != null ? null : _blackstoneUri(uri));
         return;
       }
       if (!_nativeSchemes.contains(scheme) ||

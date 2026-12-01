@@ -114,6 +114,23 @@ final _ideographs = RegExp(r'[\u3400-\u9FFF]', unicode: true);
 final _digit = RegExp(r'[0-9]');
 final _numericSuffix = RegExp(r'^[0-9]+$');
 final _regionNumber = RegExp(r'^(.+?)[\s_/#-]*([0-9]+)$');
+final _infoTitle = RegExp(
+  r'\d+(?:\.\d+)?\s*[kmgt]i?b\b|\d{4}[-/年]\d{1,2}[-/月]\d{1,2}|'
+  r'剩余流量|总流量|已用流量|可用流量|已用|到期|过期|重置|有效期|距离|剩余时间|'
+  r'官网|网站|网址|套餐|账户|公告|客服|'
+  r'\b(?:bandwidth|quota|used|(?:remaining|total|used)\s+(?:traffic|data)|'
+  r'(?:traffic|data)\s+remaining|expir(?:es?|ed|y|ation)|reset|'
+  r'official\s+site|website)\b|https?://\S+|\bwww\.[a-z0-9]',
+  caseSensitive: false,
+);
+final _siteTitle = RegExp(
+  r'^[^\p{L}\p{N}]*(?:\d+-[^\p{L}\p{N}]*)?'
+  r'(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+'
+  r'(?:com|top|net|org|io|xyz|cn|app|site|online|vip|cc|me|invalid)'
+  r'(?::\d+)?(?:[/?#]\S*)?$',
+  caseSensitive: false,
+  unicode: true,
+);
 
 ManagedProfileConfig _readMap(String text, String field) =>
     _map(_load(text, field), field);
@@ -239,11 +256,13 @@ final class _ManagedSettings {
     return _ManagedSettings(template, aliases, flags, ranks);
   }
 
-  int rank(String? region) =>
-      ranks[region ?? _unknown] ??
-      (region == null ? ranks.length + 1 : ranks.length);
+  int rank(String region) => ranks[region] ?? ranks.length;
 
   String? regionOf(String name) {
+    if (_infoTitle.hasMatch(name) ||
+        _siteTitle.hasMatch(name.replaceAll(_flagPattern, '').trim())) {
+      return null;
+    }
     final words = _words(name);
     final exact = aliases[words];
     if (exact != null) return exact;
@@ -448,16 +467,25 @@ ManagedProfileConfig _build(
     ...groupNames,
     for (final node in previous) node.raw,
   };
-  final nodes = [...previous, ...added].indexed.toList();
-  nodes.sort((left, right) {
-    final rank = settings
-        .rank(left.$2.region)
-        .compareTo(settings.rank(right.$2.region));
-    return rank == 0 ? left.$1.compareTo(right.$1) : rank;
-  });
+  final nodes = [...previous, ...added];
+  final regionSlots = [
+    for (final (index, node) in nodes.indexed)
+      if (node.region != null) index,
+  ];
+  final sortedSlots = [...regionSlots]
+    ..sort((left, right) {
+      final rank = settings
+          .rank(nodes[left].region!)
+          .compareTo(settings.rank(nodes[right].region!));
+      return rank == 0 ? left.compareTo(right) : rank;
+    });
+  final sortedNodes = [for (final index in sortedSlots) nodes[index]];
+  for (final (index, slot) in regionSlots.indexed) {
+    nodes[slot] = sortedNodes[index];
+  }
   final retained = previous.toSet();
   final proxies = [
-    for (final (_, node) in nodes)
+    for (final node in nodes)
       _emitProxy(node, oldNames, byRaw, retained: retained.contains(node)),
   ];
   return {

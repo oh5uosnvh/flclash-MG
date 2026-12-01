@@ -94,6 +94,23 @@ final class ManagedConversionScript {
     );
   }
 
+  Map<String, Object?>? get migrationData {
+    if (linkAliases.isEmpty && _rules.isEmpty) return null;
+    return {
+      'aliases': linkAliases,
+      'rules': [
+        for (final rule in _rules)
+          {
+            'type': rule.type,
+            'nameContains': rule.nameContains,
+            'copy': rule.copy,
+            'remove': rule.remove.toList(),
+            'set': rule.set,
+          },
+      ],
+    };
+  }
+
   Map<String, dynamic> apply(Map<String, dynamic> node) {
     var output = node;
     // Untouched nodes keep their original maps. Copy only when a rule matches.

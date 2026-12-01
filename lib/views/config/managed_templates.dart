@@ -4,11 +4,13 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/common/managed_conversion_runtime.dart';
 import 'package:fl_clash/features/form/form.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/views/managed_profile_labels.dart';
 import 'package:fl_clash/widgets/widgets.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -109,6 +111,8 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
   bool _loaded = false;
   String? _error;
 
+  bool get _isScript => widget.setting == _ManagedSetting.script;
+
   @override
   void initState() {
     super.initState();
@@ -145,7 +149,7 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
       _error = null;
     });
     try {
-      final text = await pickManagedTextFile(yamlOnly: true);
+      final text = await pickManagedTextFile(yamlOnly: !_isScript);
       if (mounted && text != null) {
         _controller.text = text;
       }
@@ -157,6 +161,23 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
           _ => labels.fileReadFailed,
         };
       }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _resetScript() async {
+    if (_busy) return;
+    final labels = ManagedProfileLabels(context);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final text = await rootBundle.loadString(managedConversionAsset);
+      if (mounted) _controller.text = text;
+    } catch (_) {
+      if (mounted) _error = labels.settingsReadFailed;
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -175,7 +196,11 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
       await action.writeManagedSetting(widget.setting.name, _controller.text);
       if (mounted && route?.isCurrent == true) Navigator.of(context).pop();
     } catch (_) {
-      if (mounted) _error = labels.settingsSaveFailed;
+      if (mounted) {
+        _error = _isScript
+            ? labels.scriptSaveFailed
+            : labels.settingsSaveFailed;
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -206,9 +231,15 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
       onSave: () => unawaited(_save()),
       error: _error,
       actions: [
+        if (_isScript)
+          IconButtonData(
+            glyph: AppGlyphs.reset,
+            tooltip: labels.resetScript,
+            onPressed: _busy ? null : () => unawaited(_resetScript()),
+          ),
         IconButtonData(
           glyph: AppGlyphs.importFile,
-          tooltip: labels.chooseYaml,
+          tooltip: _isScript ? labels.chooseScript : labels.chooseYaml,
           onPressed: _busy ? null : () => unawaited(_pickFile()),
         ),
       ],
@@ -223,7 +254,9 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
           smartDashesType: SmartDashesType.disabled,
           smartQuotesType: SmartQuotesType.disabled,
           enableIMEPersonalizedLearning: false,
-          decoration: const InputDecoration(hintText: 'YAML'),
+          decoration: InputDecoration(
+            hintText: _isScript ? 'JavaScript' : 'YAML',
+          ),
         ),
       ],
     );

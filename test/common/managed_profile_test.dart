@@ -88,8 +88,8 @@ proxy-groups: [{name: Foo, type: select, filter: '['}]
     );
     expect(_names(config), [
       '🇭🇰香港',
-      '🇸🇬新加坡',
       'BUSINESS',
+      '🇸🇬新加坡',
       '🇭🇷克罗地亚',
       '🇲🇴澳门 07',
     ]);
@@ -151,14 +151,55 @@ proxy-groups: [{name: Foo, type: select, filter: '['}]
       ],
     );
     expect(_names(config), [
+      'BUSINESS',
       '🇭🇰香港 01',
       '🇭🇰香港 02',
       '🇸🇬新加坡 27',
       '🇯🇵日本',
       '🇯🇵 JP Osaka Premium',
       '🇺🇸 US West',
-      'BUSINESS',
     ]);
+  });
+
+  test('sorts region nodes globally through fixed information slots', () {
+    const quota = '🇺🇸 香港 88.5 GB';
+    const reset = 'SG 距离下次重置：3 天';
+    const expiration = 'US 2030-04-22';
+    const url = 'https://jp.example.invalid';
+    const domain = '🇯🇵 jp.example.invalid';
+    const site = 'US Official Site';
+    final config = appendManagedProfile(
+      proxies: [
+        _proxy(quota, 1),
+        _proxy('US West', 2),
+        _proxy(reset, 3),
+        _proxy('JP Osaka Premium', 4),
+        _proxy(expiration, 5),
+        _proxy('HK', 6),
+        _proxy(url, 7),
+        _proxy('SG', 8),
+        _proxy(domain, 9),
+        _proxy('BUSINESS', 10),
+        _proxy('日本 softbank|勿跑大流量', 11),
+        _proxy(site, 12),
+      ],
+    );
+    final names = [
+      quota,
+      '🇭🇰香港',
+      reset,
+      '🇸🇬新加坡',
+      expiration,
+      '🇯🇵 JP Osaka Premium',
+      url,
+      '🇯🇵 日本 softbank|勿跑大流量',
+      domain,
+      'BUSINESS',
+      '🇺🇸 US West',
+      site,
+    ];
+    expect(_names(config), names);
+    expect(_group(config, '🚀 节点选择')['proxies'], names);
   });
 
   test('custom aliases, flags and sort order replace defaults', () {
@@ -171,7 +212,7 @@ proxy-groups: [{name: Foo, type: select, filter: '['}]
       settings: settings,
       proxies: [_proxy('Alfa', 1), _proxy('Beta', 2), _proxy('HK', 3)],
     );
-    expect(_names(config), ['🇯🇵East', 'HK', '🇫🇷West']);
+    expect(_names(config), ['🇯🇵East', '🇫🇷West', 'HK']);
   });
 
   test('reserves raw, existing and built-in names when numbering', () {
@@ -187,28 +228,23 @@ proxy-groups: [{name: Foo, type: select, filter: '['}]
         _proxy('🚀 节点选择', 8),
       ],
     );
-    expect(_names(config), [
-      '🇭🇰香港 02',
-      '🇭🇰香港 01',
-      '🇭🇰香港 03',
+    final names = [
       '2-Edge',
       '1-Edge',
       '3-Edge',
+      '🇭🇰香港 02',
+      '🇭🇰香港 01',
+      '🇭🇰香港 03',
       '1-DIRECT',
       '1-🚀 节点选择',
-    ]);
+    ];
+    expect(_names(config), names);
     final current = parseManagedProfileYaml(encodeManagedProfileYaml(config));
     final appended = appendManagedProfile(
       current: current,
       proxies: [_proxy('Edge', 9), _proxy('Edge', 10), _proxy('HK', 11)],
     );
-    expect(_names(appended), [
-      ..._names(config).take(3),
-      '🇭🇰香港 04',
-      ..._names(config).skip(3),
-      '4-Edge',
-      '5-Edge',
-    ]);
+    expect(_names(appended), [...names, '4-Edge', '5-Edge', '🇭🇰香港 04']);
   });
 
   test('template injection preserves explicit members and provider config', () {
@@ -269,6 +305,62 @@ rules: ["MATCH,Choose"]
     expect(second['rules'], ['MATCH,Choose']);
   });
 
+  test('append keeps anchors and group order across a YAML round trip', () {
+    const settings = ManagedProfileSettings(
+      templateYaml: '''
+proxy-groups:
+  - {name: Choose, type: select, proxies: [DIRECT, Static]}
+  - {name: Static, type: select, proxies: [DIRECT]}
+rules: ["MATCH,Choose"]
+''',
+    );
+    const quota = 'US 剩余流量';
+    const unknown = 'BUSINESS';
+    const site = '日本官网';
+    final saved = buildManagedProfileYaml(
+      settings: settings,
+      proxies: [
+        _proxy('US West', 1),
+        _proxy(quota, 2),
+        _proxy('JP', 3),
+        _proxy(unknown, 4),
+      ],
+    );
+    final config = parseManagedProfileYaml(
+      buildManagedProfileYaml(
+        previousYaml: saved,
+        settings: settings,
+        proxies: [
+          _proxy(site, 5),
+          _proxy('HK', 6),
+          _proxy(quota, 7),
+          _proxy('SG', 8),
+        ],
+      ),
+    );
+    final names = [
+      '🇭🇰香港',
+      quota,
+      '🇸🇬新加坡',
+      unknown,
+      site,
+      '🇯🇵日本',
+      '1-$quota',
+      '🇺🇸 US West',
+    ];
+    expect(_names(config), names);
+    expect(_entries(config, 'proxy-groups').map((group) => group['name']), [
+      'Choose',
+      'Static',
+    ]);
+    expect(_group(config, 'Choose')['proxies'], ['DIRECT', 'Static', ...names]);
+    expect(_group(config, 'Static')['proxies'], ['DIRECT']);
+    expect(
+      appendManagedProfile(current: config, proxies: [], settings: settings),
+      config,
+    );
+  });
+
   test('round-trips MG fields and rewrites an unambiguous dialer', () {
     final mg = {
       ..._proxy('Worker', 1, 'oppa'),
@@ -283,7 +375,7 @@ rules: ["MATCH,Choose"]
     final parsed = parseManagedProfileYaml(
       buildManagedProfileYaml(proxies: [mg, _proxy('HK', 2)]),
     );
-    final worker = _entries(parsed, 'proxies').last;
+    final worker = _entries(parsed, 'proxies').first;
     expect(worker, {...mg, 'dialer-proxy': '🇭🇰香港'});
     expect(mg['dialer-proxy'], 'HK');
     expect(

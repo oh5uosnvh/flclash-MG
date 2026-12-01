@@ -5,7 +5,6 @@ const _managedDefaults = {
   'regions': defaultManagedProfileRegionAliasesYaml,
   'flags': defaultManagedProfileRegionFlagsYaml,
   'sort': defaultManagedProfileRegionSortOrderYaml,
-  'script': defaultManagedConversionScriptYaml,
 };
 
 ManagedProfileSettings _managedSettings(Map<String, String> values) =>
@@ -18,6 +17,18 @@ ManagedProfileSettings _managedSettings(Map<String, String> values) =>
 
 extension ManagedProfilesAction on ProfilesAction {
   Future<String> readManagedSetting(String key) async {
+    if (key == 'script') {
+      final custom = await preferences.getManagedSetting(
+        'conversionJavaScript',
+      );
+      if (custom != null && custom.trim().isNotEmpty) return custom;
+      final source = await rootBundle.loadString(managedConversionAsset);
+      if (custom != null) return source;
+      final former = await preferences.getManagedSetting('script');
+      return former == null
+          ? source
+          : migrateManagedConversionRules(source, former);
+    }
     final fallback = _managedDefaults[key];
     if (fallback == null) throw ArgumentError.value(key);
     return await preferences.getManagedSetting(key) ?? fallback;
@@ -27,28 +38,38 @@ extension ManagedProfilesAction on ProfilesAction {
     for (final key in _managedDefaults.keys) key: await readManagedSetting(key),
   };
 
-  Future<void> writeManagedSetting(String key, String text) =>
-      _managedWrites.run(() async {
-        if (!_managedDefaults.containsKey(key)) throw ArgumentError.value(key);
-        _requireManagedSize(text);
-        final value = text.trim().isEmpty ? _managedDefaults[key]! : text;
-        if (key == 'script') {
-          parseManagedConversionScript(value);
-        } else {
-          final values = await _readManagedSettings();
-          values[key] = value;
-          final settings = _managedSettings(values);
-          settings.validate();
-          if (key == 'template') {
-            await _validateManagedYaml(
-              buildManagedProfileYaml(settings: settings),
-            );
-          }
-        }
-        if (!await preferences.setManagedSetting(key, value)) {
-          throw const FormatException('Could not save template settings.');
-        }
-      });
+  Future<void> writeManagedSetting(
+    String key,
+    String text,
+  ) => _managedWrites.run(() async {
+    if (key == 'script') {
+      final resetting = text.trim().isEmpty;
+      final value = resetting
+          ? await rootBundle.loadString(managedConversionAsset)
+          : text;
+      await ManagedConversionRuntime(value, scriptEvaluator).validate();
+      if (!await preferences.setManagedSetting(
+        'conversionJavaScript',
+        resetting ? '' : value,
+      )) {
+        throw const FormatException('Could not save conversion JavaScript.');
+      }
+      return;
+    }
+    if (!_managedDefaults.containsKey(key)) throw ArgumentError.value(key);
+    _requireManagedSize(text);
+    final value = text.trim().isEmpty ? _managedDefaults[key]! : text;
+    final values = await _readManagedSettings();
+    values[key] = value;
+    final settings = _managedSettings(values);
+    settings.validate();
+    if (key == 'template') {
+      await _validateManagedYaml(buildManagedProfileYaml(settings: settings));
+    }
+    if (!await preferences.setManagedSetting(key, value)) {
+      throw const FormatException('Could not save template settings.');
+    }
+  });
 
   Future<int> createManagedProfile(String label) =>
       _managedWrites.run(() async => _createManaged(label));
@@ -109,13 +130,14 @@ extension ManagedProfilesAction on ProfilesAction {
 
   Future<ManagedNodeInput> _parseManagedNodes(String text) async {
     _requireManagedSize(text);
-    final script = parseManagedConversionScript(
+    final runtime = ManagedConversionRuntime(
       await readManagedSetting('script'),
+      scriptEvaluator,
     );
     final input = await readManagedNodeInput(text, (link) async {
       final decoded = await _core.decodeShareLinks([link]);
       return decoded.single;
-    }, script: script);
+    }, runtime: runtime);
     final valid = <Map<String, dynamic>>[];
     var skipped = input.skipped;
     for (var offset = 0; offset < input.nodes.length; offset += 64) {
