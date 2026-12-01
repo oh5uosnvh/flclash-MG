@@ -532,7 +532,7 @@ void main() {
 
       failing = false;
       await tester.pump(probeConfirmDelay);
-      await tester.pumpAndSettle();
+      await tester.pump();
       await tester.pump(const Duration(milliseconds: 700));
       expect(find.text(_ip), findsOneWidget);
       expect(find.byType(SkeletonText), findsNothing);
@@ -558,7 +558,7 @@ void main() {
 
       await startProxy(tester);
       await tester.pump(probeConfirmDelay);
-      await tester.pumpAndSettle();
+      await tester.pump(commonDuration);
       expect(find.text('Check failed'), findsOneWidget);
       expect(find.text('Tap the icon to retry'), findsOneWidget);
       expect(asked, [directOutbound, routedOutbound, routedOutbound]);
@@ -566,7 +566,7 @@ void main() {
       await tester.tap(find.byTooltip('Retry'));
       await tester.pump();
       expect(asked, hasLength(4));
-      await tester.pumpAndSettle();
+      await tester.pump(commonDuration);
       expect(find.text('Check failed'), findsOneWidget);
 
       await tester.pump(const Duration(minutes: 1));
@@ -652,8 +652,82 @@ void main() {
       await tester.tap(startButton());
       expect(action.requests, [false, true]);
       expect(container.read(isStartProvider), isTrue);
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(commonDuration);
       expect(find.byTooltip('Stop'), findsOneWidget);
+    });
+
+    testWidgets('spins clockwise and blinks only while running', (
+      tester,
+    ) async {
+      container = containerWith();
+      container.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+      await pumpCard(tester);
+
+      final eyes = find.byKey(const ValueKey('vpn-toggle-eyes'));
+      double eyeScale() => tester.widget<Transform>(eyes).transform.entry(1, 1);
+      double turn() {
+        final paint = tester.widget<CustomPaint>(
+          find
+              .descendant(of: startButton(), matching: find.byType(CustomPaint))
+              .first,
+        );
+        return (paint.painter! as dynamic).turn as double;
+      }
+
+      expect(turn(), 0);
+      await tester.pump(const Duration(seconds: 4));
+      expect(turn(), 0);
+      expect(eyeScale(), 1);
+
+      await tester.tap(startButton());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      final initialTurn = turn();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(turn() - initialTurn, closeTo(0.3 * 2.3 / 9, 0.001));
+      expect(eyeScale(), 1);
+
+      final blinks = <int>[];
+      var wasBlinking = false;
+      for (var elapsed = 920; elapsed <= 9600; elapsed += 20) {
+        await tester.pump(const Duration(milliseconds: 20));
+        final blinking = eyeScale() < 1;
+        if (blinking && !wasBlinking) blinks.add(elapsed);
+        wasBlinking = blinking;
+      }
+      expect(blinks, hasLength(inInclusiveRange(3, 6)));
+      // The first transformed frame can follow the timer by two test frames.
+      expect(blinks.first, inInclusiveRange(1500, 3040));
+      for (var i = 1; i < blinks.length; i++) {
+        expect(blinks[i] - blinks[i - 1], inInclusiveRange(1480, 3020));
+      }
+      expect(turn(), greaterThan(initialTurn));
+
+      await tester.tap(startButton());
+      await tester.pumpAndSettle();
+      final stoppedTurn = turn();
+      await tester.pump(const Duration(seconds: 4));
+      expect(turn(), stoppedTurn);
+      expect(eyeScale(), 1);
+      expect(find.byTooltip('Start'), findsOneWidget);
+    });
+
+    testWidgets('keeps the running button still with reduced motion', (
+      tester,
+    ) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      container = containerWith();
+      container.read(runTimeProvider.notifier).value = 1;
+      await pumpCard(tester);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 4));
+      expect(find.byTooltip('Stop'), findsOneWidget);
+      expect(tester.hasRunningAnimations, isFalse);
     });
 
     testWidgets('a suspended tunnel swaps in the Wi-Fi off glyph and says so', (
@@ -679,7 +753,7 @@ void main() {
       container = containerWith();
       container.read(runTimeProvider.notifier).value = 1;
       await pumpCard(tester, glass: true);
-      await tester.pumpAndSettle();
+      await tester.pump(commonDuration);
       final glass = tester.widget<LiquidGlass>(
         find.descendant(of: startButton(), matching: find.byType(LiquidGlass)),
       );
@@ -696,7 +770,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       expect(tester.renderObject(press).debugLayer, isA<TransformLayer>());
       await gesture.cancel();
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(commonDuration);
     });
 
     testWidgets('starts without a profile, which runs everything direct', (

@@ -170,7 +170,7 @@ jobs:
         env:
           MG_PACKAGE_TARGET: ${{ matrix.target }}
         run: bash .github/scripts/prepare-mg-sqlite.sh "$MG_PACKAGE_TARGET"
-      - name: Test MG import, connection settings, profile cards, and delay scheduling
+      - name: Test MG import, connection settings, dashboard, profile cards, and delay scheduling
         if: runner.os == 'Linux'
         run: |
           original=$(mktemp)
@@ -186,6 +186,7 @@ jobs:
             test/models/config_test.dart \
             test/providers/custom_import_test.dart \
             test/providers/proxies_action_test.dart \
+            test/views/dashboard/current_outbound_test.dart \
             test/views/general_config_test.dart \
             test/views/managed_templates_test.dart \
             test/lint/text_field_suggestions_test.dart \

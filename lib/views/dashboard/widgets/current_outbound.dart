@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:fl_clash/common/common.dart';
@@ -820,10 +821,23 @@ class _RunTimeValue extends ConsumerWidget {
 
 const _morphDuration = Duration(milliseconds: 450);
 const _stateDuration = Duration(milliseconds: 150);
+// Match the reference's 2.3 rad/s phase across nine waves, in the other direction.
+const _rotationPeriod = Duration(milliseconds: 24586);
+const _blinkDuration = Duration(milliseconds: 160);
+const _minimumBlinkIntervalMs = 1500;
+const _maximumBlinkIntervalMs = 3000;
+const _blinkCloseFraction = 0.4;
+const _closedEyeScale = 3 / 51;
 
 final _startMorph = Morph(MaterialShapes.circle, MaterialShapes.cookie9Sided);
+final _stoppedPath = _startMorph.toPath(progress: 0);
+final _runningPath = _startMorph.toPath(progress: 1);
 
-Path _morphPath(double progress) => _startMorph.toPath(progress: progress);
+Path _morphPath(double progress) => switch (progress) {
+  0 => _stoppedPath,
+  1 => _runningPath,
+  _ => _startMorph.toPath(progress: progress),
+};
 
 double _morphTurn(double progress) => progress * 2 * math.pi / 9;
 
@@ -845,7 +859,7 @@ class _StartToggle extends ConsumerStatefulWidget {
 }
 
 class _StartToggleState extends ConsumerState<_StartToggle>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(
     vsync: this,
     duration: _morphDuration,
@@ -856,9 +870,29 @@ class _StartToggleState extends ConsumerState<_StartToggle>
     curve: Curves.easeOutBack,
     reverseCurve: Curves.easeInCubic,
   );
+  late final _spin = AnimationController(
+    vsync: this,
+    duration: _rotationPeriod,
+  );
+  late final _shapeMotion = Listenable.merge([_progress, _spin]);
+  late final _blink = AnimationController(
+    vsync: this,
+    duration: _blinkDuration,
+  );
+  final _random = math.Random();
+  Timer? _blinkTimer;
+  var _allowMotion = false;
   var _hovered = false;
   var _pressed = false;
   var _focused = false;
+
+  double get _eyeScale {
+    final t = _blink.value;
+    final closed = t < _blinkCloseFraction
+        ? t / _blinkCloseFraction
+        : (1 - t) / (1 - _blinkCloseFraction);
+    return 1 - (1 - _closedEyeScale) * closed;
+  }
 
   /// The M3 state layer, painted inside the shape: the card's decoration
   /// covers the button, so ink on the card would never show.
@@ -869,15 +903,54 @@ class _StartToggleState extends ConsumerState<_StartToggle>
       : 0;
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _allowMotion =
+        !context.disableAnimations && TickerMode.valuesOf(context).enabled;
+    _syncRunningMotion();
+  }
+
+  @override
   void didUpdateWidget(_StartToggle oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.running != widget.running) {
       widget.running ? _controller.forward() : _controller.reverse();
     }
+    if (oldWidget.running != widget.running ||
+        oldWidget.suspended != widget.suspended) {
+      _syncRunningMotion();
+    }
+  }
+
+  void _syncRunningMotion() {
+    if (_allowMotion && widget.running && !widget.suspended) {
+      if (!_spin.isAnimating) {
+        _spin.repeat();
+        _scheduleBlink();
+      }
+    } else {
+      _spin.stop();
+      _blinkTimer?.cancel();
+      _blinkTimer = null;
+      _blink.reset();
+    }
+  }
+
+  void _scheduleBlink() {
+    final delay =
+        _minimumBlinkIntervalMs +
+        _random.nextInt(_maximumBlinkIntervalMs - _minimumBlinkIntervalMs + 1);
+    _blinkTimer = Timer(Duration(milliseconds: delay), () {
+      _blink.forward(from: 0);
+      _scheduleBlink();
+    });
   }
 
   @override
   void dispose() {
+    _blinkTimer?.cancel();
+    _blink.dispose();
+    _spin.dispose();
     _progress.dispose();
     _controller.dispose();
     super.dispose();
@@ -917,9 +990,10 @@ class _StartToggleState extends ConsumerState<_StartToggle>
               tween: Tween(end: _overlay),
               duration: stateDuration,
               builder: (_, overlay, child) => AnimatedBuilder(
-                animation: _progress,
+                animation: _shapeMotion,
                 builder: (_, child) {
                   final progress = _progress.value;
+                  final turn = _morphTurn(progress) + _spin.value * 2 * math.pi;
                   final color = Color.alphaBlend(
                     ink.withValues(alpha: overlay),
                     fill,
@@ -927,6 +1001,7 @@ class _StartToggleState extends ConsumerState<_StartToggle>
                   return CustomPaint(
                     painter: _MorphPainter(
                       progress: progress,
+                      turn: turn,
                       color: glass ? null : color,
                       shadow: colorScheme.primary.withValues(alpha: 0.3),
                       ring: _focused
@@ -936,7 +1011,7 @@ class _StartToggleState extends ConsumerState<_StartToggle>
                     child: glass
                         ? LiquidGlass(
                             style: LiquidGlassStyle.tinted(colorScheme, color),
-                            clipper: _MorphClipper(progress),
+                            clipper: _MorphClipper(progress, turn),
                             pressed: _pressed,
                             child: child,
                           )
@@ -959,11 +1034,19 @@ class _StartToggleState extends ConsumerState<_StartToggle>
                           tween: Tween(end: widget.running ? 1 : 0),
                           duration: _morphDuration,
                           curve: Curves.easeOutBack,
-                          builder: (_, progress, _) => GlyphIcon(
-                            AppGlyphs.playPause(progress),
-                            size: size * 0.34,
-                            color: ink,
-                            fill: 1,
+                          builder: (_, progress, _) => AnimatedBuilder(
+                            animation: _blink,
+                            builder: (_, child) => Transform.scale(
+                              key: const ValueKey('vpn-toggle-eyes'),
+                              scaleY: _eyeScale,
+                              child: child,
+                            ),
+                            child: GlyphIcon(
+                              AppGlyphs.playPause(progress),
+                              size: size * 0.34,
+                              color: ink,
+                              fill: 1,
+                            ),
                           ),
                         ),
                 ),
@@ -981,6 +1064,7 @@ class _StartToggleState extends ConsumerState<_StartToggle>
 class _MorphPainter extends CustomPainter {
   const _MorphPainter({
     required this.progress,
+    required this.turn,
     required this.color,
     required this.shadow,
     required this.ring,
@@ -990,6 +1074,7 @@ class _MorphPainter extends CustomPainter {
   static const _shadowBlur = 14.0;
 
   final double progress;
+  final double turn;
   final Color? color;
   final Color shadow;
   final BorderSide? ring;
@@ -1001,7 +1086,7 @@ class _MorphPainter extends CustomPainter {
     canvas
       ..save()
       ..translate(size.width / 2, size.height / 2)
-      ..rotate(_morphTurn(progress))
+      ..rotate(turn)
       ..scale(size.width, size.height)
       ..translate(-0.5, -0.5);
     if (shadow.a > 0) {
@@ -1042,21 +1127,23 @@ class _MorphPainter extends CustomPainter {
   @override
   bool shouldRepaint(_MorphPainter oldDelegate) =>
       oldDelegate.progress != progress ||
+      oldDelegate.turn != turn ||
       oldDelegate.color != color ||
       oldDelegate.shadow != shadow ||
       oldDelegate.ring != ring;
 }
 
 class _MorphClipper extends CustomClipper<Path> {
-  const _MorphClipper(this.progress);
+  const _MorphClipper(this.progress, this.turn);
 
   final double progress;
+  final double turn;
 
   @override
   Path getClip(Size size) {
     final transform =
         Matrix4.translationValues(size.width / 2, size.height / 2, 0)
-          ..rotateZ(_morphTurn(progress))
+          ..rotateZ(turn)
           ..scaleByDouble(size.width, size.height, 1, 1)
           ..translateByDouble(-0.5, -0.5, 0, 1);
     return _morphPath(progress).transform(transform.storage);
@@ -1064,5 +1151,5 @@ class _MorphClipper extends CustomClipper<Path> {
 
   @override
   bool shouldReclip(_MorphClipper oldClipper) =>
-      oldClipper.progress != progress;
+      oldClipper.progress != progress || oldClipper.turn != turn;
 }
