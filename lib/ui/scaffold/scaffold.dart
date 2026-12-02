@@ -51,6 +51,9 @@ class Scaffold extends StatefulWidget {
   /// Reports of the page's state that stand before its buttons and never fold.
   final List<Widget> statusActions;
 
+  /// Also keeps [statusActions] ahead of the search field when expanded.
+  final bool showStatusActionsInSearch;
+
   final IconButtonData? primaryAction;
 
   /// Folded into the overflow menu once the bar would hold more than three
@@ -97,6 +100,7 @@ class Scaffold extends StatefulWidget {
     this.actions,
     this.keepActionsUnderSheet = false,
     this.statusActions = const [],
+    this.showStatusActionsInSearch = false,
     this.backAction,
     this.isLoading = false,
     this.searchState,
@@ -686,20 +690,27 @@ class ScaffoldState extends State<Scaffold>
 
   Widget _buildBarSearch({required bool fills}) {
     final selection = _SelectionButtons(widget.selectionActions);
+    final status = widget.showStatusActionsInSearch
+        ? widget.statusActions
+        : const <Widget>[];
     final fold = _foldBarActions(
       hasLead: fills,
       icons: widget.searchActions,
-      widgetCount: selection.slots,
+      widgetCount: selection.slots + status.length,
     );
     final colorScheme = context.colorScheme;
     final actions = [
+      for (final action in status) ElasticPress(child: action),
       ...selection.build(),
       for (final data in fold.shown) _barButton(data),
       if (fold.overflow.isNotEmpty)
         ElasticPress(child: _OverflowMenuButton(items: fold.overflow)),
     ];
     final buttonCount =
-        selection.buttons + fold.shown.length + (fold.overflow.isEmpty ? 0 : 1);
+        status.length +
+        selection.buttons +
+        fold.shown.length +
+        (fold.overflow.isEmpty ? 0 : 1);
     return _BarSearch(
       motion: _searchMotion,
       opacity: _searchOverBar,

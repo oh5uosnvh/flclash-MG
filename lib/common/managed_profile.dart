@@ -42,6 +42,32 @@ ManagedProfileConfig appendManagedProfile({
   ManagedProfileSettings settings = const ManagedProfileSettings(),
 }) => _build(current, proxies, _ManagedSettings.parse(settings));
 
+/// The largest set of saved proxy definitions that may be removed together.
+Set<String> managedRemovableProxyNames(ManagedProfileConfig config) {
+  final proxies = {
+    for (final proxy in _maps(config, 'proxies')) _name(proxy): proxy,
+  };
+  if (proxies.isEmpty) return const {};
+  final groups = _maps(config, 'proxy-groups');
+  final protected = {
+    ..._builtins,
+    for (final name in proxies.keys)
+      if (_isInformationName(name)) name,
+    for (final group in groups) _name(group),
+    ..._externalProxyReferences(config, groups),
+  };
+  final pending = protected.where(proxies.containsKey).toList();
+  while (pending.isNotEmpty) {
+    if (proxies[pending.removeLast()]?['dialer-proxy'] case final String dialer
+        when protected.add(dialer) && proxies.containsKey(dialer)) {
+      pending.add(dialer);
+    }
+  }
+  return Set.unmodifiable(
+    proxies.keys.where((name) => !protected.contains(name)),
+  );
+}
+
 /// Removes exact saved names. Throws [FormatException] for a required proxy.
 ManagedProfileConfig removeManagedProfileProxies({
   required ManagedProfileConfig current,
@@ -73,7 +99,15 @@ const _builtins = {
   'DIRECT',
   'REJECT',
   'REJECT-DROP',
+  'REJECT-NO-DROP',
+  'REJECT-TINYGIF',
+  'REJECT-IMG',
+  'REJECT-DICT',
+  'REJECT-ARRAY',
+  'REJECT-200',
+  'REJECT-VIDEO',
   'PASS',
+  'PASS-RULE',
   'COMPATIBLE',
   'GLOBAL',
 };
@@ -135,6 +169,10 @@ final _siteTitle = RegExp(
   caseSensitive: false,
   unicode: true,
 );
+
+bool _isInformationName(String name) =>
+    _infoTitle.hasMatch(name) ||
+    _siteTitle.hasMatch(name.replaceAll(_flagPattern, '').trim());
 
 ManagedProfileConfig _readMap(String text, String field) =>
     _map(_load(text, field), field);
@@ -257,10 +295,7 @@ final class ManagedRegionMapping {
   }
 
   String? regionOf(String name) {
-    if (_infoTitle.hasMatch(name) ||
-        _siteTitle.hasMatch(name.replaceAll(_flagPattern, '').trim())) {
-      return null;
-    }
+    if (_isInformationName(name)) return null;
     final words = _words(name);
     final exact = _aliases[words];
     if (exact != null) return exact;
@@ -760,6 +795,15 @@ Set<String> _policyReferences(
       if (group[key] case final String policy) policy,
 };
 
+Set<String> _externalProxyReferences(
+  ManagedProfileConfig config,
+  List<ManagedProfileConfig> groups,
+) => {
+  ..._policyReferences(config, groups),
+  for (final group in groups)
+    if (group['type'] == 'relay') ..._members(group),
+};
+
 ManagedProfileConfig _remove(ManagedProfileConfig config, Set<String> names) {
   if (names.isEmpty) return {...config};
   final proxies = _maps(config, 'proxies');
@@ -773,24 +817,26 @@ ManagedProfileConfig _remove(ManagedProfileConfig config, Set<String> names) {
       .where((proxy) => !removed.contains(_name(proxy)))
       .toList();
   final required = {
-    ..._policyReferences(config, groups),
+    ..._externalProxyReferences(config, groups),
     for (final proxy in kept)
       if (proxy['dialer-proxy'] case final String dialer) dialer,
-    for (final group in groups)
-      if (group['type'] == 'relay') ..._members(group),
   };
   if (removed.any(required.contains)) {
     throw const FormatException(
       'A selected proxy is still referenced by a rule, group, or dialer.',
     );
   }
+  final hasProviders = _hasProviderDefinitions(config);
   return {
     ...config,
     'proxies': kept,
     'proxy-groups': [
       for (final group in groups)
-        if (_members(group).any(removed.contains))
-          _removeMembers(group, removed, _hasProviderDefinitions(config))
+        if (_members(group).any(removed.contains) ||
+            (_members(group).isEmpty &&
+                _nativeAuto(group) &&
+                !_hasProviders(group, hasProviders)))
+          _removeMembers(group, removed, hasProviders)
         else
           group,
     ],
@@ -805,13 +851,12 @@ ManagedProfileConfig _removeMembers(
   final kept = _members(
     group,
   ).where((name) => !removed.contains(name)).toList();
+  final needsFallback = kept.isEmpty && !_hasProviders(group, hasProviders);
+  final automatic = _nativeAuto(group);
+  final fallback = _groupFallback(group);
   return {
     ...group,
-    'proxies':
-        kept.isEmpty &&
-            !_nativeAuto(group) &&
-            !_hasProviders(group, hasProviders)
-        ? [_groupFallback(group)]
-        : kept,
+    if (needsFallback) 'empty-fallback': fallback,
+    'proxies': needsFallback && !automatic ? [fallback] : kept,
   };
 }

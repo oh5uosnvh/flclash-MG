@@ -10,6 +10,39 @@ class ProfilesAction extends _$ProfilesAction {
   @override
   void build() {}
 
+  Future<Set<String>> previewManagedProxyNames(int profileId) =>
+      ManagedProfilesAction(this).previewManagedProxyNames(profileId);
+
+  Future<void> deleteManagedProxies(
+    int profileId,
+    Set<String> confirmed, {
+    bool requireAll = false,
+  }) => ManagedProfilesAction(
+    this,
+  ).deleteManagedProxies(profileId, confirmed, requireAll: requireAll);
+
+  Future<Set<String>> previewManagedTimeouts(
+    int profileId, {
+    Set<String>? groupMembers,
+    String? groupTestUrl,
+  }) => ManagedProfilesAction(this).previewManagedTimeouts(
+    profileId,
+    groupMembers: groupMembers,
+    groupTestUrl: groupTestUrl,
+  );
+
+  Future<void> deleteManagedTimeouts(
+    int profileId,
+    Set<String> confirmed, {
+    Set<String>? groupMembers,
+    String? groupTestUrl,
+  }) => ManagedProfilesAction(this).deleteManagedTimeouts(
+    profileId,
+    confirmed,
+    groupMembers: groupMembers,
+    groupTestUrl: groupTestUrl,
+  );
+
   void updateCurrentSelectedMap(String groupName, String proxyName) {
     final currentProfile = ref.read(currentProfileProvider);
     if (currentProfile != null &&

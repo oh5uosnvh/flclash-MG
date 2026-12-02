@@ -8,6 +8,9 @@ import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../managed_profile_labels.dart';
+import 'bulk_selection.dart';
+
 void selectGroupProxy(
   WidgetRef ref, {
   required String groupName,
@@ -102,6 +105,7 @@ class ProxyCard extends ConsumerWidget {
     required bool inUse,
     required bool pinned,
     required bool addable,
+    required VoidCallback? onMultiSelect,
   }) {
     final appLocalizations = context.appLocalizations;
     return [
@@ -125,12 +129,26 @@ class ProxyCard extends ConsumerWidget {
           label: appLocalizations.addToLocalProxies,
           onPressed: () => _handleAddToLocalProxies(ref),
         ),
+      if (onMultiSelect != null)
+        PopupMenuItem(
+          glyph: AppGlyphs.selectAll,
+          label: ManagedProfileLabels(context).multiSelect,
+          onPressed: onMultiSelect,
+        ),
     ];
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final measure = globalState.measure;
+    final bulk = ProxyBulkSelection.maybeOf(context);
+    final selecting = bulk?.group != null;
+    final selectable = bulk?.enabled == true && isBulkRemovableProxy(proxy);
+    final canToggle =
+        selectable &&
+        bulk!.group == groupName &&
+        bulk.available.contains(proxy.name);
+    final marked = canToggle && bulk.selected.contains(proxy.name);
     final isLoose = type == ProxyCardType.loose;
     final delayText = _DelayText(
       proxy: proxy,
@@ -177,12 +195,15 @@ class ProxyCard extends ConsumerWidget {
           );
     return Consumer(
       builder: (context, ref, _) {
-        final inUse = ref.watch(
-          selectedProxyNameProvider(
-            groupName,
-          ).select((name) => name == proxy.name),
-        );
+        final inUse =
+            !selecting &&
+            ref.watch(
+              selectedProxyNameProvider(
+                groupName,
+              ).select((name) => name == proxy.name),
+            );
         final pinned =
+            !selecting &&
             groupType.isComputedSelected &&
             ref.watch(
               proxyNameProvider(groupName).select((name) => name == proxy.name),
@@ -193,19 +214,31 @@ class ProxyCard extends ConsumerWidget {
           ),
         );
         return ContextMenuRegion(
-          menuItems: _menuItems(
-            context,
-            ref,
-            inUse: inUse,
-            pinned: pinned,
-            addable: _isAddableToLocal(proxy, isCustomProfile: isCustomProfile),
-          ),
+          menuItems: selecting
+              ? const []
+              : _menuItems(
+                  context,
+                  ref,
+                  inUse: inUse,
+                  pinned: pinned,
+                  addable: _isAddableToLocal(
+                    proxy,
+                    isCustomProfile: isCustomProfile,
+                  ),
+                  onMultiSelect: selectable
+                      ? () => bulk!.onStart(groupName)
+                      : null,
+                ),
           child: Card(
             radius: AppCorner.lg,
             enterActionsOnRight: true,
             key: key,
-            onPressed: () => _handleSelect(ref),
-            isSelected: inUse,
+            onPressed: selecting
+                ? canToggle
+                      ? () => bulk.onToggle(proxy.name)
+                      : null
+                : () => _handleSelect(ref),
+            isSelected: inUse || marked,
             padding: const EdgeInsets.symmetric(horizontal: 12),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -218,12 +251,15 @@ class ProxyCard extends ConsumerWidget {
                     Expanded(child: proxyNameText),
                     if (pinned)
                       SelectionBadge(glyph: Glyphs.pin, tonal: !inUse)
-                    else if (inUse)
+                    else if (inUse || marked)
                       const SelectionBadge(),
                   ],
                 ),
                 const SizedBox(height: 8),
-                details,
+                ExcludeFocus(
+                  excluding: selecting,
+                  child: IgnorePointer(ignoring: selecting, child: details),
+                ),
               ],
             ),
           ),

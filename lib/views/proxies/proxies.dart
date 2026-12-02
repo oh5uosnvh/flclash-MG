@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'bulk_selection.dart';
 import 'tab.dart';
 
 class ProxiesView extends ConsumerStatefulWidget {
@@ -35,6 +36,9 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
   late final _tabView = ProxiesTabView(key: _proxiesTabKey);
   bool _isTab = false;
   bool _managedBusy = false;
+  String? _bulkGroup;
+  Set<String> _bulkAvailable = const {};
+  Set<String> _bulkNames = const {};
 
   Future<void> _importManagedNodes({
     required int? profileId,
@@ -90,32 +94,158 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
     }
   }
 
-  Future<void> _deleteManagedTimeouts(Profile profile) async {
+  Group? _currentGroup(Profile? profile, List<Group> groups) {
+    final name = _isTab
+        ? _proxiesTabKey.currentState?.currentGroup?.name ??
+              profile?.currentGroupName
+        : profile?.currentGroupName;
+    return (name == null ? null : groups.getGroup(name)) ?? groups.firstOrNull;
+  }
+
+  Future<void> _startBulkSelection(String group) async {
+    if (_managedBusy) return;
+    final profile = ref.read(currentProfileProvider);
+    if (profile == null || !profile.isManaged) return;
+    final labels = ManagedProfileLabels(context);
+    setState(() => _managedBusy = true);
+    try {
+      final owned = await ref
+          .read(profilesActionProvider.notifier)
+          .previewManagedProxyNames(profile.id);
+      if (!mounted || ref.read(currentProfileIdProvider) != profile.id) return;
+      final rawGroup = ref
+          .read(currentGroupsStateProvider)
+          .value
+          .getGroup(group);
+      final available = {
+        for (final proxy in rawGroup?.all ?? const <Proxy>[])
+          if (isBulkRemovableProxy(proxy) && owned.contains(proxy.name))
+            proxy.name,
+      };
+      if (available.isEmpty) {
+        dialogs.showBanner(labels.noProxiesToDelete);
+        return;
+      }
+      setState(() {
+        _bulkGroup = group;
+        _bulkAvailable = available;
+        _bulkNames = const {};
+      });
+    } catch (_) {
+      if (mounted) {
+        dialogs.showBanner(labels.deleteFailed, level: BannerLevel.error);
+      }
+    } finally {
+      if (mounted) setState(() => _managedBusy = false);
+    }
+  }
+
+  void _cancelBulkSelection() {
+    if (_bulkGroup == null) return;
+    setState(() {
+      _bulkGroup = null;
+      _bulkAvailable = const {};
+      _bulkNames = const {};
+    });
+  }
+
+  void _toggleBulkName(String name) {
+    if (_managedBusy || !_bulkAvailable.contains(name)) return;
+    setState(() {
+      _bulkNames = {
+        for (final item in _bulkNames)
+          if (item != name) item,
+        if (!_bulkNames.contains(name)) name,
+      };
+    });
+  }
+
+  Future<void> _deleteManaged(
+    Profile profile,
+    _ProxyDeletion kind, {
+    Group? group,
+  }) async {
     if (!mounted || _managedBusy || !profile.isManaged) return;
     final labels = ManagedProfileLabels(context);
     final appLocalizations = context.appLocalizations;
     final action = ref.read(profilesActionProvider.notifier);
     final targetId = profile.id;
+    final members = group == null
+        ? null
+        : {
+            for (final proxy in group.all)
+              if (isBulkRemovableProxy(proxy)) proxy.name,
+          };
+    final groupName = group?.name ?? _bulkGroup;
+    final title = switch (kind) {
+      _ProxyDeletion.timeouts => labels.deleteTimeouts,
+      _ProxyDeletion.all => labels.clearAll,
+      _ProxyDeletion.selected => labels.deleteSelected,
+    };
     setState(() => _managedBusy = true);
     try {
-      final confirmedNames = await action.previewManagedTimeouts(targetId);
+      final confirmedNames = switch (kind) {
+        _ProxyDeletion.timeouts => await action.previewManagedTimeouts(
+          targetId,
+          groupMembers: members!,
+          groupTestUrl: group?.testUrl,
+        ),
+        _ProxyDeletion.all => await action.previewManagedProxyNames(targetId),
+        _ProxyDeletion.selected => Set<String>.unmodifiable(_bulkNames),
+      };
       final count = confirmedNames.length;
-      if (!mounted) return;
+      if (!mounted || ref.read(currentProfileIdProvider) != targetId) return;
       if (count == 0) {
-        dialogs.showBanner(labels.noTimeouts);
+        dialogs.showBanner(
+          kind == _ProxyDeletion.timeouts
+              ? labels.noTimeouts
+              : labels.noProxiesToDelete,
+        );
         return;
       }
       final confirmed = await dialogs.showMessage(
         context: context,
-        title: labels.deleteTimeouts,
+        title: title,
         message: TextSpan(
-          text: labels.confirmDeleteTimeouts(profile.realLabel, count),
+          text: switch (kind) {
+            _ProxyDeletion.timeouts => labels.confirmDeleteTimeouts(
+              groupName!,
+              count,
+            ),
+            _ProxyDeletion.all => labels.confirmClearAll(
+              profile.realLabel,
+              count,
+            ),
+            _ProxyDeletion.selected => labels.confirmDeleteSelected(
+              groupName!,
+              count,
+            ),
+          },
         ),
         destructive: true,
         confirmText: appLocalizations.delete,
       );
-      if (!mounted || confirmed != true) return;
-      await action.deleteManagedTimeouts(targetId, confirmedNames);
+      if (!mounted ||
+          confirmed != true ||
+          ref.read(currentProfileIdProvider) != targetId) {
+        return;
+      }
+      if (kind == _ProxyDeletion.timeouts) {
+        await action.deleteManagedTimeouts(
+          targetId,
+          confirmedNames,
+          groupMembers: members!,
+          groupTestUrl: group?.testUrl,
+        );
+      } else {
+        await action.deleteManagedProxies(
+          targetId,
+          confirmedNames,
+          requireAll: kind == _ProxyDeletion.all,
+        );
+      }
+      if (!mounted) return;
+      if (kind == _ProxyDeletion.selected) _cancelBulkSelection();
       dialogs.showBanner(labels.deleteComplete, level: BannerLevel.success);
     } catch (_) {
       dialogs.showBanner(labels.deleteFailed, level: BannerLevel.error);
@@ -134,6 +264,7 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
     BuildContext context,
     ProxiesStyleProps style,
     Profile? profile,
+    List<Group> groups,
   ) {
     final appLocalizations = context.appLocalizations;
     final labels = ManagedProfileLabels(context);
@@ -228,15 +359,37 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
               state.copyWith(hideTimeoutProxies: !state.hideTimeoutProxies),
         ),
       ),
-      if (managedProfile != null)
+      if (managedProfile != null) ...[
         PopupMenuItem(
           danger: true,
           glyph: AppGlyphs.delete,
           label: labels.deleteTimeouts,
+          onPressed: _managedBusy || groups.isEmpty
+              ? null
+              : () {
+                  final group = _currentGroup(managedProfile, groups);
+                  if (group != null) {
+                    unawaited(
+                      _deleteManaged(
+                        managedProfile,
+                        _ProxyDeletion.timeouts,
+                        group: group,
+                      ),
+                    );
+                  }
+                },
+        ),
+        PopupMenuItem(
+          danger: true,
+          glyph: AppGlyphs.delete,
+          label: labels.clearAll,
           onPressed: _managedBusy
               ? null
-              : () => unawaited(_deleteManagedTimeouts(managedProfile)),
+              : () => unawaited(
+                  _deleteManaged(managedProfile, _ProxyDeletion.all),
+                ),
         ),
+      ],
     ];
   }
 
@@ -262,12 +415,16 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
   @override
   void initState() {
     super.initState();
+    ref.listenManual(currentProfileIdProvider, (previous, next) {
+      if (previous != next) _cancelBulkSelection();
+    });
     ref.listenManual(
       proxiesStyleSettingProvider.select(
         (state) => state.type == ProxiesType.tab,
       ),
       (prev, next) {
         if (prev != next) {
+          _cancelBulkSelection();
           setState(() {
             _isTab = next;
           });
@@ -283,14 +440,39 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
     final isLoading = ref.watch(loadingProvider(LoadingTag.proxies));
     final picker = widget.picker;
     final profile = picker ? null : ref.watch(currentProfileProvider);
-    final primaryAction = _buildPrimaryAction();
+    final canBulkEdit = profile?.isManaged == true;
+    final groups = canBulkEdit
+        ? ref.watch(currentGroupsStateProvider).value
+        : const <Group>[];
+    final selecting = canBulkEdit && _bulkGroup != null;
+    final primaryAction = selecting ? null : _buildPrimaryAction();
+    final labels = ManagedProfileLabels(context);
     return Scaffold(
       isLoading: isLoading,
       resizeToAvoidBottomInset: false,
       primaryAction: primaryAction,
       searchActions: [?primaryAction],
+      showStatusActionsInSearch: selecting,
+      statusActions: [
+        if (selecting)
+          IconButton(
+            tooltip: labels.cancelSelection,
+            onPressed: _managedBusy ? null : _cancelBulkSelection,
+            icon: const GlyphIcon(AppGlyphs.close),
+          ),
+        if (selecting && _bulkNames.isNotEmpty)
+          IconButton(
+            tooltip: labels.deleteSelected,
+            onPressed: _managedBusy
+                ? null
+                : () => unawaited(
+                    _deleteManaged(profile!, _ProxyDeletion.selected),
+                  ),
+            icon: GlyphIcon(AppGlyphs.delete, color: context.colorScheme.error),
+          ),
+      ],
       iconActions: [
-        if (_isTab && !picker)
+        if (_isTab && !picker && !selecting)
           IconButtonData(
             glyph: AppGlyphs.locate,
             onPressed: () {
@@ -299,7 +481,9 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
             tooltip: context.appLocalizations.scrollToSelected,
           ),
       ],
-      menuItems: picker ? const [] : _buildMenuItems(context, style, profile),
+      menuItems: picker || selecting
+          ? const []
+          : _buildMenuItems(context, style, profile, groups),
       overflowMenuMaxVisibleItems: 12,
       title: context.appLocalizations.proxies,
       titleWidget: style.type == ProxiesType.tab
@@ -311,13 +495,33 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
             )
           : null,
       searchState: AppBarSearchState(onSearch: _onSearch),
-      body: switch (style.type) {
-        ProxiesType.tab => _tabView,
-        ProxiesType.list => const ProxiesListView(),
-      },
+      body: ProxyBulkSelection(
+        enabled: canBulkEdit,
+        group: selecting ? _bulkGroup : null,
+        available: _bulkAvailable,
+        selected: _bulkNames,
+        onStart: _startBulkSelection,
+        onToggle: _toggleBulkName,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            switch (style.type) {
+              ProxiesType.tab => _tabView,
+              ProxiesType.list => const ProxiesListView(),
+            },
+            if (selecting)
+              BackLayerScope(
+                onBack: _cancelBulkSelection,
+                child: const SizedBox.shrink(),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }
+
+enum _ProxyDeletion { timeouts, selected, all }
 
 PopupMenuItem _optionsMenuItem<T>({
   required Glyph glyph,

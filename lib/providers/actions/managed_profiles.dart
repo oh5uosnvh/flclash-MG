@@ -160,43 +160,101 @@ extension ManagedProfilesAction on ProfilesAction {
     return ManagedNodeInput(nodes: valid, skipped: skipped);
   }
 
-  Future<Set<String>> previewManagedTimeouts(int profileId) async {
-    _requireManagedProfile(profileId);
-    final file = await _managedFile(profileId);
-    final config = parseManagedProfileYaml(await file.readAsString());
-    return _managedTimeouts(profileId, config);
+  Future<Set<String>> previewManagedTimeouts(
+    int profileId, {
+    Set<String>? groupMembers,
+    String? groupTestUrl,
+  }) async {
+    final members = groupMembers == null
+        ? null
+        : Set<String>.unmodifiable(groupMembers);
+    final config = await _readManagedDeletionConfig(profileId);
+    return Set.unmodifiable(
+      _managedTimeouts(profileId, config, members, groupTestUrl),
+    );
   }
 
-  Future<void> deleteManagedTimeouts(int profileId, Set<String> confirmed) =>
-      _managedWrites.run(() async {
-        _requireManagedProfile(profileId);
-        final file = await _managedFile(profileId);
-        final previous = await file.readAsString();
-        final config = parseManagedProfileYaml(previous);
-        void checkConfirmed() {
-          final names = _managedTimeouts(profileId, config);
-          if (!setEquals(names, confirmed)) {
-            throw const FormatException(
-              'Delay results changed. Confirm deletion again.',
-            );
-          }
-        }
+  Future<void> deleteManagedTimeouts(
+    int profileId,
+    Set<String> confirmed, {
+    Set<String>? groupMembers,
+    String? groupTestUrl,
+  }) {
+    final members = groupMembers == null
+        ? null
+        : Set<String>.unmodifiable(groupMembers);
+    return _deleteManagedProxySelection(
+      profileId,
+      confirmed,
+      candidates: (config) =>
+          _managedTimeouts(profileId, config, members, groupTestUrl),
+      requireAll: true,
+      changedMessage: 'Delay results changed. Confirm deletion again.',
+    );
+  }
 
-        checkConfirmed();
-        if (confirmed.isEmpty) return;
-        final next = removeManagedProfileProxies(
-          current: config,
-          names: confirmed,
-        );
-        await _saveManagedEdit(
-          profileId,
-          file,
-          previous,
-          encodeManagedProfileYaml(next),
-          beforeWrite: checkConfirmed,
-          removedNames: confirmed,
-        );
-      });
+  Future<Set<String>> previewManagedProxyNames(int profileId) async =>
+      managedRemovableProxyNames(await _readManagedDeletionConfig(profileId));
+
+  Future<void> deleteManagedProxies(
+    int profileId,
+    Set<String> confirmed, {
+    bool requireAll = false,
+  }) => _deleteManagedProxySelection(
+    profileId,
+    confirmed,
+    candidates: managedRemovableProxyNames,
+    requireAll: requireAll,
+    changedMessage: 'The proxies changed. Confirm deletion again.',
+  );
+
+  Future<ManagedProfileConfig> _readManagedDeletionConfig(int id) async {
+    _requireManagedProfile(id);
+    final file = await _managedFile(id);
+    final text = await file.readAsString();
+    _requireManagedProfile(id);
+    return parseManagedProfileYaml(text);
+  }
+
+  Future<void> _deleteManagedProxySelection(
+    int id,
+    Set<String> confirmed, {
+    required Set<String> Function(ManagedProfileConfig) candidates,
+    required bool requireAll,
+    required String changedMessage,
+  }) {
+    final snapshot = Set<String>.unmodifiable(confirmed);
+    return _managedWrites.run(() async {
+      _requireManagedProfile(id);
+      final file = await _managedFile(id);
+      final previous = await file.readAsString();
+      _requireManagedProfile(id);
+      final config = parseManagedProfileYaml(previous);
+      void checkConfirmed() {
+        final available = candidates(config);
+        if (requireAll
+            ? !setEquals(available, snapshot)
+            : !available.containsAll(snapshot)) {
+          throw FormatException(changedMessage);
+        }
+      }
+
+      checkConfirmed();
+      if (snapshot.isEmpty) return;
+      final next = removeManagedProfileProxies(
+        current: config,
+        names: snapshot,
+      );
+      await _saveManagedEdit(
+        id,
+        file,
+        previous,
+        encodeManagedProfileYaml(next),
+        beforeWrite: checkConfirmed,
+        removedNames: snapshot,
+      );
+    });
+  }
 
   Profile _requireManagedProfile(int id) {
     final profile = _managedRef.read(profilesProvider).getProfile(id);
@@ -206,7 +264,12 @@ extension ManagedProfilesAction on ProfilesAction {
     return profile;
   }
 
-  Set<String> _managedTimeouts(int id, ManagedProfileConfig config) {
+  Set<String> _managedTimeouts(
+    int id,
+    ManagedProfileConfig config,
+    Set<String>? groupMembers,
+    String? groupTestUrl,
+  ) {
     final ref = _managedRef;
     final sync = ref.read(coreStateSyncProvider);
     if (ref.read(currentProfileIdProvider) != id ||
@@ -217,21 +280,23 @@ extension ManagedProfilesAction on ProfilesAction {
         'Wait for the profile and delay tests to finish.',
       );
     }
-    final names = <String>{};
-    final readings = ref.read(delayDataSourceProvider).values;
-    final proxies = config['proxies'];
-    if (proxies is List) {
-      for (final node in proxies) {
-        if (node is! Map || node['name'] is! String) continue;
-        final name = node['name'] as String;
-        final values = readings.map((byName) => byName[name]);
-        if (values.contains(delayTimedOutValue) &&
-            !values.any((v) => v != null && v > 0)) {
-          names.add(name);
-        }
-      }
+    final names = managedRemovableProxyNames(config);
+    if (groupMembers != null) {
+      return {
+        for (final name in groupMembers)
+          if (names.contains(name) &&
+              ref.read(delayProvider(proxyName: name, testUrl: groupTestUrl)) ==
+                  delayTimedOutValue)
+            name,
+      };
     }
-    return names;
+    final readings = ref.read(delayDataSourceProvider).values;
+    return {
+      for (final name in names)
+        if (readings.any((byName) => byName[name] == delayTimedOutValue) &&
+            !readings.any((byName) => (byName[name] ?? 0) > 0))
+          name,
+    };
   }
 
   Future<void> _saveManagedEdit(
@@ -245,10 +310,10 @@ extension ManagedProfilesAction on ProfilesAction {
     final ref = _managedRef;
     if (next == previous) return;
     await _validateManagedYaml(next);
-    _requireManagedProfile(id);
     if (await file.readAsString() != previous) {
       throw const FormatException('The profile changed. Try again.');
     }
+    _requireManagedProfile(id);
     beforeWrite?.call();
     await file.writeAsStringAtomically(next);
     final profile = ref.read(profilesProvider).getProfile(id);

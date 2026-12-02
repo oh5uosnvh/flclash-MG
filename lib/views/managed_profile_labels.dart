@@ -47,13 +47,23 @@ class ManagedProfileLabels {
       ? '已导入 $imported 个代理，跳过 $skipped 个。'
       : 'Imported: $imported. Skipped: $skipped.';
   String get deleteTimeouts => _zh ? '删除超时代理' : 'Delete timed-out proxies';
-  String get noTimeouts => _zh
-      ? '最近的测速结果中没有超时代理。'
-      : 'No proxies timed out in the latest test results.';
-  String confirmDeleteTimeouts(String name, int count) => _zh
-      ? '将删除「$name」中最近一次测速结果为超时的 $count 个代理。此操作作用于整个配置，涉及所有分组。'
-      : 'Delete $count proxies whose latest test result was a timeout in “$name”? This affects the entire profile, across all groups.';
+  String get noTimeouts =>
+      _zh ? '此分组没有超时代理。' : 'No timed-out proxies in this group.';
+  String confirmDeleteTimeouts(String group, int count) => _zh
+      ? '删除「$group」分组中超时的 $count 个代理？'
+      : 'Delete $count timed-out proxies from “$group”?';
+  String get clearAll => _zh ? '清空全部代理' : 'Clear all proxies';
+  String confirmClearAll(String profile, int count) => _zh
+      ? '删除「$profile」配置中全部 $count 个可删除的代理？'
+      : 'Delete all $count removable proxies in “$profile”?';
+  String get noProxiesToDelete => _zh ? '没有可删除的代理。' : 'No proxies to delete.';
+  String get multiSelect => _zh ? '多选' : 'Multi-select';
+  String get cancelSelection => _zh ? '退出多选' : 'Cancel selection';
+  String get deleteSelected => _zh ? '删除选定代理' : 'Delete selected proxies';
+  String confirmDeleteSelected(String group, int count) => _zh
+      ? '删除「$group」分组选中的 $count 个代理？'
+      : 'Delete $count selected proxies from “$group”?';
   String get deleteFailed =>
-      _zh ? '无法删除超时代理。' : 'Could not delete timed-out proxies.';
-  String get deleteComplete => _zh ? '已删除超时代理。' : 'Timed-out proxies deleted.';
+      _zh ? '代理未删除，请刷新后重试。' : 'Proxies were not deleted. Refresh and retry.';
+  String get deleteComplete => _zh ? '已删除代理。' : 'Proxies deleted.';
 }

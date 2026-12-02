@@ -186,6 +186,7 @@ jobs:
             test/common/task_general_override_test.dart \
             test/models/config_test.dart \
             test/providers/custom_import_test.dart \
+            test/providers/managed_proxy_deletion_test.dart \
             test/providers/proxies_action_test.dart \
             test/views/dashboard/current_outbound_test.dart \
             test/views/general_config_test.dart \
@@ -193,6 +194,7 @@ jobs:
             test/views/profiles_tools_test.dart \
             test/lint/text_field_suggestions_test.dart \
             test/widgets/profile_focus_test.dart \
+            test/widgets/proxy_bulk_actions_test.dart \
             test/widgets/proxy_card_focus_test.dart \
             test/widgets/sheet_cover_test.dart
           flutter test --no-pub test/widgets/uncovered_views_test.dart \
