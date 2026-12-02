@@ -933,6 +933,18 @@ class AppLocalizationsJa extends AppLocalizations {
   String get profilesSort => 'プロファイルの並べ替え';
 
   @override
+  String get profilesGroup => 'プロファイルをグループ化';
+
+  @override
+  String get profilesGroupingPreview => 'グループ化のプレビュー';
+
+  @override
+  String get profilesSearchInvalid => '正規表現が無効です';
+
+  @override
+  String get profilesSearchNoMatches => '一致するプロファイルがありません';
+
+  @override
   String get start => '開始';
 
   @override

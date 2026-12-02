@@ -12,9 +12,14 @@ final _back = find.ancestor(
   matching: find.byType(IconButton),
 );
 
-Widget _scaffold(String name, {Widget? body}) {
+Widget _scaffold(
+  String name, {
+  Widget? body,
+  bool keepActionsUnderSheet = false,
+}) {
   return Scaffold(
     title: name,
+    keepActionsUnderSheet: keepActionsUnderSheet,
     actions: [TextButton(onPressed: () {}, child: Text('$name action'))],
     body: body ?? const SizedBox.expand(),
   );
@@ -62,6 +67,41 @@ void main() {
     ('bottom sheet', Size(400, 800)),
     ('side sheet', Size(1000, 800)),
   ]) {
+    testWidgets('a page can keep bar actions visible under a $kind', (
+      tester,
+    ) async {
+      await _pump(
+        tester,
+        size,
+        _scaffold(
+          'Page',
+          keepActionsUnderSheet: true,
+          body: _opener('open', (_) => _scaffold('Sheet')),
+        ),
+      );
+      final action = find.text('Page action');
+      expect(_opacityOf(tester, action), 1);
+
+      await tester.tap(find.text('open'));
+      for (var frame = 0; frame < 30; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(action, findsOneWidget);
+        expect(_opacityOf(tester, action), 1);
+      }
+      await tester.pumpAndSettle();
+      expect(_opacityOf(tester, action), 1);
+      expect(action.hitTestable(), findsNothing);
+
+      Navigator.of(tester.element(find.text('Sheet'))).pop();
+      for (var frame = 0; frame < 30; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(action, findsOneWidget);
+        expect(_opacityOf(tester, action), 1);
+      }
+      await tester.pumpAndSettle();
+      expect(action.hitTestable(), findsOneWidget);
+    });
+
     testWidgets('a page under a $kind hides its bar actions', (tester) async {
       await _pump(
         tester,

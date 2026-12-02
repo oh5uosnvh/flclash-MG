@@ -1902,6 +1902,30 @@ abstract class AppLocalizations {
   /// **'Sort profiles'**
   String get profilesSort;
 
+  /// No description provided for @profilesGroup.
+  ///
+  /// In en, this message translates to:
+  /// **'Group profiles'**
+  String get profilesGroup;
+
+  /// No description provided for @profilesGroupingPreview.
+  ///
+  /// In en, this message translates to:
+  /// **'Grouping preview'**
+  String get profilesGroupingPreview;
+
+  /// No description provided for @profilesSearchInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid regular expression'**
+  String get profilesSearchInvalid;
+
+  /// No description provided for @profilesSearchNoMatches.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching profiles'**
+  String get profilesSearchNoMatches;
+
   /// No description provided for @start.
   ///
   /// In en, this message translates to:

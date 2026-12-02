@@ -973,6 +973,18 @@ class AppLocalizationsFr extends AppLocalizations {
   String get profilesSort => 'Trier les profils';
 
   @override
+  String get profilesGroup => 'Grouper les profils';
+
+  @override
+  String get profilesGroupingPreview => 'Aperçu du regroupement';
+
+  @override
+  String get profilesSearchInvalid => 'Expression régulière invalide';
+
+  @override
+  String get profilesSearchNoMatches => 'Aucun profil correspondant';
+
+  @override
   String get start => 'Démarrer';
 
   @override

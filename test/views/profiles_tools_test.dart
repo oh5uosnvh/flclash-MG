@@ -1,0 +1,268 @@
+import 'dart:async';
+
+import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/providers/providers.dart';
+import 'package:fl_clash/state.dart';
+import 'package:fl_clash/views/profiles/profiles.dart';
+import 'package:fl_clash/widgets/widgets.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../helpers/test_app.dart';
+import '../helpers/test_profiles.dart';
+
+final _sort = find.byTooltip('Sort profiles');
+final _group = find.byTooltip('Group profiles');
+final _save = find.byTooltip('Save');
+final _draft = find.byType(ReorderableProfilesSheet);
+final _preview = find.byWidgetPredicate(
+  (widget) => widget is Scaffold && widget.title == 'Grouping preview',
+);
+final _search = find.descendant(
+  of: find.byType(AppBar),
+  matching: find.byTooltip('Search'),
+);
+final _field = find.descendant(
+  of: find.byType(SearchField),
+  matching: find.byType(TextField),
+);
+
+Future<ProviderContainer> _pumpProfiles(
+  WidgetTester tester,
+  List<Profile> profiles, {
+  Size size = const Size(360, 900),
+  bool picker = false,
+  bool push = false,
+}) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  final container = ProviderContainer(
+    overrides: [
+      profilesProvider.overrideWith(() => TestProfiles(profiles)),
+      currentProfileIdProvider.overrideWithBuild((_, _) => profiles.first.id),
+      viewSizeProvider.overrideWithBuild((_, _) => size),
+    ],
+  );
+  addTearDown(container.dispose);
+  globalState.container = container;
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: TestApp(
+        locale: const Locale('en'),
+        child: push ? const SizedBox.shrink() : ProfilesView(picker: picker),
+      ),
+    ),
+  );
+  if (push) {
+    unawaited(
+      tester
+          .state<NavigatorState>(find.byType(Navigator))
+          .push(
+            HostPageRoute<void>(builder: (_) => ProfilesView(picker: picker)),
+          ),
+    );
+  }
+  await tester.pumpAndSettle();
+  return container;
+}
+
+Future<void> _tap(WidgetTester tester, Finder target) async {
+  final button = target.hitTestable();
+  expect(button, findsOneWidget);
+  await tester.tap(button);
+  await tester.pumpAndSettle();
+}
+
+Future<void> _query(WidgetTester tester, String query) async {
+  await tester.enterText(_field, query);
+  await tester.pumpAndSettle();
+}
+
+void _expectCards(List<Profile> expected) {
+  expect(
+    find.byType(ProfileItem).evaluate().map((element) {
+      return (element.widget as ProfileItem).profile.realLabel;
+    }),
+    unorderedEquals(expected.map((profile) => profile.realLabel)),
+  );
+}
+
+void _expectRowOrder(WidgetTester tester, Finder sheet, List<String> labels) {
+  expect(sheet, findsOneWidget);
+  var previousY = double.negativeInfinity;
+  for (final label in labels) {
+    final row = find.descendant(of: sheet, matching: find.text(label));
+    expect(row, findsOneWidget);
+    final y = tester.getCenter(row).dy;
+    expect(y, greaterThan(previousY), reason: 'position of $label');
+    previousY = y;
+  }
+}
+
+void main() {
+  testWidgets('toolbar search uses Unicode regex over full visible labels', (
+    tester,
+  ) async {
+    final profiles = [
+      Profile.normal(label: 'ikuuu 1'),
+      Profile.normal(label: 'IKUUU 2'),
+      Profile.normal(label: 'prefix ikuuu 1'),
+      Profile.normal(label: 'ikuuu 12'),
+      Profile.normal(url: 'https://fallback.example/sub'),
+      Profile.normal(label: '花云'),
+      Profile.normal(label: '花云 backup'),
+    ];
+    final container = await _pumpProfiles(tester, profiles, push: true);
+
+    expect(find.byType(SearchField), findsNothing);
+    for (final control in [
+      _search,
+      find.byTooltip('Update'),
+      _sort,
+      find.byTooltip('Add profile'),
+    ]) {
+      expect(control.hitTestable(), findsOneWidget);
+    }
+    await _tap(tester, _search);
+    expect(_field, findsOneWidget);
+
+    await _query(tester, r'^IKUUU [12]$|^fallback\.example$');
+    _expectCards([profiles[0], profiles[1], profiles[4]]);
+
+    await _query(tester, '花');
+    _expectCards([profiles[5], profiles[6]]);
+
+    await _query(tester, r'^\p{Script=Han}+$');
+    _expectCards([profiles[5]]);
+    await _tap(tester, find.text('花云'));
+    expect(container.read(currentProfileIdProvider), profiles[5].id);
+  });
+
+  testWidgets('invalid and empty regex states recover on clear and close', (
+    tester,
+  ) async {
+    final profiles = [
+      Profile.normal(label: 'Home'),
+      Profile.normal(label: 'Work'),
+    ];
+    await _pumpProfiles(tester, profiles);
+    await _tap(tester, _search);
+
+    final invalid = find.text('Invalid regular expression');
+    final noMatches = find.text('No matching profiles');
+    await _query(tester, '[');
+    expect(invalid, findsOneWidget);
+    expect(noMatches, findsNothing);
+    _expectCards([]);
+
+    await _query(tester, r'^Other$');
+    expect(invalid, findsNothing);
+    expect(noMatches, findsOneWidget);
+    _expectCards([]);
+
+    await _tap(tester, find.byTooltip('Clear search'));
+    expect(noMatches, findsNothing);
+    expect(_field, findsOneWidget);
+    _expectCards(profiles);
+
+    await _query(tester, r'^Work$');
+    _expectCards([profiles[1]]);
+    await _tap(tester, find.byTooltip('Cancel'));
+    expect(_field, findsNothing);
+    _expectCards(profiles);
+
+    await _tap(tester, _search);
+    expect(tester.widget<TextField>(_field).controller!.text, isEmpty);
+    _expectCards(profiles);
+  });
+
+  testWidgets('the profile picker keeps search and sorting out of its bar', (
+    tester,
+  ) async {
+    final profiles = [
+      Profile.normal(label: 'Home'),
+      Profile.normal(label: 'Work'),
+    ];
+    await _pumpProfiles(tester, profiles, picker: true);
+
+    expect(find.byTooltip('Search'), findsNothing);
+    expect(find.byType(SearchField), findsNothing);
+    expect(_sort, findsNothing);
+    expect(_group, findsNothing);
+    _expectCards(profiles);
+  });
+
+  for (final (size, sheetType) in [
+    (const Size(1100, 1100), SheetType.sideSheet),
+    (const Size(360, 900), SheetType.bottomSheet),
+  ]) {
+    testWidgets('grouping is tentative until the $sheetType is saved', (
+      tester,
+    ) async {
+      const original = [
+        '泡芙',
+        'iKuuu_V2.yaml',
+        '花云',
+        '薯条',
+        '365',
+        'ikuuu 备用.YML',
+      ];
+      const grouped = [
+        '泡芙',
+        'iKuuu_V2.yaml',
+        'ikuuu 备用.YML',
+        '花云',
+        '薯条',
+        '365',
+      ];
+      final profiles = [
+        for (final label in original) Profile.normal(label: label),
+      ];
+      final container = await _pumpProfiles(tester, profiles, size: size);
+      final originalIds = [for (final profile in profiles) profile.id];
+      final idsByLabel = {
+        for (final profile in profiles) profile.label: profile.id,
+      };
+      Iterable<int> persistedIds() =>
+          container.read(profilesProvider).map((profile) => profile.id);
+
+      await _tap(tester, _sort);
+      expect(SheetProvider.of(tester.element(_draft))?.type, sheetType);
+      _expectRowOrder(tester, _draft, original);
+      final groupButton = _group.hitTestable();
+      final saveButton = _save.hitTestable();
+      final joined = find.ancestor(
+        of: groupButton,
+        matching: find.byType(TonalButtonGroup),
+      );
+      expect(joined, findsOneWidget);
+      expect(find.descendant(of: joined, matching: saveButton), findsOneWidget);
+      final groupCenter = tester.getCenter(groupButton);
+      final saveCenter = tester.getCenter(saveButton);
+      expect(groupCenter.dx, lessThan(saveCenter.dx));
+      expect(groupCenter.dy, closeTo(saveCenter.dy, 0.5));
+
+      await _tap(tester, _group);
+      _expectRowOrder(tester, _preview, grouped);
+      expect(persistedIds(), originalIds);
+
+      await _tap(tester, find.byTooltip('Back'));
+      expect(_preview, findsNothing);
+      _expectRowOrder(tester, _draft, original);
+      expect(persistedIds(), originalIds);
+
+      await _tap(tester, _group);
+      await _tap(tester, _save);
+      expect(_preview, findsNothing);
+      _expectRowOrder(tester, _draft, grouped);
+      expect(persistedIds(), originalIds);
+
+      await _tap(tester, _save);
+      expect(_draft, findsNothing);
+      expect(persistedIds(), grouped.map((label) => idsByLabel[label]!));
+    });
+  }
+}

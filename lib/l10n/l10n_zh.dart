@@ -930,6 +930,18 @@ class AppLocalizationsZh extends AppLocalizations {
   String get profilesSort => '配置排序';
 
   @override
+  String get profilesGroup => '配置归类';
+
+  @override
+  String get profilesGroupingPreview => '归类预览';
+
+  @override
+  String get profilesSearchInvalid => '正则表达式无效';
+
+  @override
+  String get profilesSearchNoMatches => '没有匹配的配置';
+
+  @override
   String get start => '启动';
 
   @override

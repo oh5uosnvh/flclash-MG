@@ -962,6 +962,18 @@ class AppLocalizationsRu extends AppLocalizations {
   String get profilesSort => 'Сортировка профилей';
 
   @override
+  String get profilesGroup => 'Сгруппировать профили';
+
+  @override
+  String get profilesGroupingPreview => 'Предпросмотр группировки';
+
+  @override
+  String get profilesSearchInvalid => 'Недопустимое регулярное выражение';
+
+  @override
+  String get profilesSearchNoMatches => 'Подходящие профили не найдены';
+
+  @override
   String get start => 'Старт';
 
   @override

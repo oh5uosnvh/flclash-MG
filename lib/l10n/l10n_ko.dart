@@ -933,6 +933,18 @@ class AppLocalizationsKo extends AppLocalizations {
   String get profilesSort => '프로필 정렬';
 
   @override
+  String get profilesGroup => '프로필 그룹화';
+
+  @override
+  String get profilesGroupingPreview => '그룹화 미리보기';
+
+  @override
+  String get profilesSearchInvalid => '잘못된 정규 표현식';
+
+  @override
+  String get profilesSearchNoMatches => '일치하는 프로필이 없습니다';
+
+  @override
   String get start => '시작';
 
   @override

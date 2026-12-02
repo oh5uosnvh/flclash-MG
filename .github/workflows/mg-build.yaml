@@ -182,6 +182,7 @@ jobs:
             test/common/managed_conversion_script_test.dart \
             test/common/managed_node_input_test.dart \
             test/common/managed_profile_test.dart \
+            test/common/profile_grouping_test.dart \
             test/common/task_general_override_test.dart \
             test/models/config_test.dart \
             test/providers/custom_import_test.dart \
@@ -189,9 +190,11 @@ jobs:
             test/views/dashboard/current_outbound_test.dart \
             test/views/general_config_test.dart \
             test/views/managed_templates_test.dart \
+            test/views/profiles_tools_test.dart \
             test/lint/text_field_suggestions_test.dart \
             test/widgets/profile_focus_test.dart \
-            test/widgets/proxy_card_focus_test.dart
+            test/widgets/proxy_card_focus_test.dart \
+            test/widgets/sheet_cover_test.dart
           flutter test --no-pub test/widgets/uncovered_views_test.dart \
             --plain-name 'proxy overflow keeps its timeout actions reachable'
       - name: Build and verify Android APK

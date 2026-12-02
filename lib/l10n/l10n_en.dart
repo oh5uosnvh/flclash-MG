@@ -962,6 +962,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String get profilesSort => 'Sort profiles';
 
   @override
+  String get profilesGroup => 'Group profiles';
+
+  @override
+  String get profilesGroupingPreview => 'Grouping preview';
+
+  @override
+  String get profilesSearchInvalid => 'Invalid regular expression';
+
+  @override
+  String get profilesSearchNoMatches => 'No matching profiles';
+
+  @override
   String get start => 'Start';
 
   @override

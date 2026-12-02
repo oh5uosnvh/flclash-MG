@@ -974,6 +974,18 @@ class AppLocalizationsEs extends AppLocalizations {
   String get profilesSort => 'Ordenar perfiles';
 
   @override
+  String get profilesGroup => 'Agrupar perfiles';
+
+  @override
+  String get profilesGroupingPreview => 'Vista previa de la agrupación';
+
+  @override
+  String get profilesSearchInvalid => 'Expresión regular no válida';
+
+  @override
+  String get profilesSearchNoMatches => 'No hay perfiles coincidentes';
+
+  @override
   String get start => 'Iniciar';
 
   @override

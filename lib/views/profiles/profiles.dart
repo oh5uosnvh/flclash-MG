@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/common/profile_grouping.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
@@ -58,7 +59,27 @@ class ProfilesView extends ConsumerStatefulWidget {
 
 class _ProfilesViewState extends ConsumerState<ProfilesView> {
   bool _isUpdating = false;
+  RegExp? _profilePattern;
+  bool _invalidPattern = false;
   final _gridKey = GlobalKey<_ProfilesGridState>();
+  late final _searchState = AppBarSearchState(onSearch: _searchProfiles);
+
+  void _searchProfiles(String query) {
+    RegExp? pattern;
+    var invalid = false;
+    if (query.isNotEmpty) {
+      try {
+        pattern = RegExp(query, caseSensitive: false, unicode: true);
+      } on FormatException {
+        invalid = true;
+      }
+    }
+    setState(() {
+      _profilePattern = pattern;
+      _invalidPattern = invalid;
+    });
+    _gridKey.currentState?.scrollToTop();
+  }
 
   Future<void> _updateProfiles(List<Profile> profiles) async {
     if (_isUpdating == true) {
@@ -121,8 +142,23 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
         final state = ref.watch(profilesStateProvider);
         final spacing = cardSpacingOf(context, ref.watch(viewModeProvider));
         final picker = widget.picker;
+        final pattern = picker ? null : _profilePattern;
+        final invalid = !picker && _invalidPattern;
+        final visibleProfiles = pattern == null
+            ? state.profiles
+            : state.profiles
+                  .where((profile) => pattern.hasMatch(profile.realLabel))
+                  .toList();
+        final searchMessage = invalid
+            ? appLocalizations.profilesSearchInvalid
+            : pattern != null && visibleProfiles.isEmpty
+            ? appLocalizations.profilesSearchNoMatches
+            : null;
         return Scaffold(
           isLoading: isLoading,
+          keepActionsUnderSheet: true,
+          searchInBar: true,
+          searchState: picker ? null : _searchState,
           title: appLocalizations.profiles,
           titleWidget: picker
               ? null
@@ -131,10 +167,15 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
                   onTap: () => _gridKey.currentState?.handleTitleTap(),
                   onLongPress: () => _gridKey.currentState?.scrollToBottom(),
                 ),
-          iconActions: picker ? const [] : _buildActions(state.profiles),
           actions: state.profiles.isEmpty || picker
               ? null
               : [
+                  TonalButtonGroup(
+                    children: [
+                      for (final action in _buildActions(state.profiles))
+                        AppBarActionButton(data: action),
+                    ],
+                  ),
                   AddProfileMenu(
                     builder: (open) => IconButton(
                       tooltip: appLocalizations.addProfile,
@@ -143,29 +184,34 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
                     ),
                   ),
                 ],
-          body: NullStatusSwitcher(
-            isEmpty: state.profiles.isEmpty,
-            nullStatus: NullStatus(
-              label: appLocalizations.nullTip(appLocalizations.profiles),
-              description: appLocalizations.nullProfileDesc,
-              illustration: NullStatusIllustration.profile,
-              action: AddProfileMenu(
-                builder: (open) => TonalButton(
-                  size: TonalButtonSize.bar,
-                  glyph: AppGlyphs.addCircle,
-                  label: appLocalizations.addProfile,
-                  onPressed: open,
+          body: searchMessage != null
+              ? NullStatus(
+                  label: searchMessage,
+                  illustration: Illustration.search,
+                )
+              : NullStatusSwitcher(
+                  isEmpty: state.profiles.isEmpty,
+                  nullStatus: NullStatus(
+                    label: appLocalizations.nullTip(appLocalizations.profiles),
+                    description: appLocalizations.nullProfileDesc,
+                    illustration: NullStatusIllustration.profile,
+                    action: AddProfileMenu(
+                      builder: (open) => TonalButton(
+                        size: TonalButtonSize.bar,
+                        glyph: AppGlyphs.addCircle,
+                        label: appLocalizations.addProfile,
+                        onPressed: open,
+                      ),
+                    ),
+                  ),
+                  child: _ProfilesGrid(
+                    key: _gridKey,
+                    profiles: visibleProfiles,
+                    currentProfileId: state.currentProfileId,
+                    spacing: spacing,
+                    revealsSelected: !picker && pattern == null,
+                  ),
                 ),
-              ),
-            ),
-            child: _ProfilesGrid(
-              key: _gridKey,
-              profiles: state.profiles,
-              currentProfileId: state.currentProfileId,
-              spacing: spacing,
-              revealsSelected: !picker,
-            ),
-          ),
         );
       },
     );
@@ -266,6 +312,16 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
     if (controller != null && controller.hasClients) {
       final position = controller.position;
       _animateTo(position, position.maxScrollExtent);
+    }
+  }
+
+  void scrollToTop() {
+    final controller = _controller;
+    if (controller != null && controller.hasClients) {
+      final position = controller.position;
+      if (position.pixels != position.minScrollExtent) {
+        controller.jumpTo(position.minScrollExtent);
+      }
     }
   }
 
@@ -826,10 +882,31 @@ class _ReorderableProfilesSheetState
     ]);
   }
 
+  Future<void> _previewGrouping() async {
+    final order = groupProfileOrder([
+      for (final profile in profiles) profile.realLabel,
+    ]);
+    final grouped = [for (final index in order) profiles[index]];
+    final confirmed = await showNestedSheet<bool>(
+      context,
+      builder: (_) => _ProfileGroupingPreview(profiles: grouped),
+    );
+    if (mounted && confirmed == true) {
+      setState(() => profiles = grouped);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final appLocalizations = context.appLocalizations;
     return Scaffold(
+      iconActions: [
+        IconButtonData(
+          glyph: AppGlyphs.layers,
+          onPressed: profiles.length > 1 ? _previewGrouping : null,
+          tooltip: appLocalizations.profilesGroup,
+        ),
+      ],
       confirmationAction: IconButtonData(
         glyph: AppGlyphs.check,
         onPressed: _handleSave,
@@ -854,6 +931,41 @@ class _ReorderableProfilesSheetState
         itemCount: profiles.length,
       ),
       title: appLocalizations.profilesSort,
+    );
+  }
+}
+
+class _ProfileGroupingPreview extends StatelessWidget {
+  const _ProfileGroupingPreview({required this.profiles});
+
+  final List<Profile> profiles;
+
+  @override
+  Widget build(BuildContext context) {
+    final appLocalizations = context.appLocalizations;
+    return Scaffold(
+      title: appLocalizations.profilesGroupingPreview,
+      confirmationAction: IconButtonData(
+        glyph: AppGlyphs.check,
+        onPressed: () => Navigator.of(context).pop(true),
+        tooltip: appLocalizations.save,
+      ),
+      body: ListView.builder(
+        padding: context.listInsets.page(
+          top: context.contentTopPadding,
+          bottom: 32 + context.bottomInset,
+        ),
+        itemCount: profiles.length,
+        itemBuilder: (context, index) => ItemPositionProvider(
+          position: ItemPosition.get(index, profiles.length),
+          child: DecorationListItem(
+            contentPadding: EdgeInsetsDirectional.only(
+              start: context.listInsets.leading,
+            ),
+            title: Text(profiles[index].realLabel),
+          ),
+        ),
+      ),
     );
   }
 }

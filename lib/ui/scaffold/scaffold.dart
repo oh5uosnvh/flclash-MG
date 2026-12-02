@@ -45,6 +45,9 @@ class Scaffold extends StatefulWidget {
   final bool isLoading;
   final List<Widget>? actions;
 
+  /// Keeps the page's actions visible behind a modal sheet and its scrim.
+  final bool keepActionsUnderSheet;
+
   /// Reports of the page's state that stand before its buttons and never fold.
   final List<Widget> statusActions;
 
@@ -92,6 +95,7 @@ class Scaffold extends StatefulWidget {
     this.titleWidget,
     this.titleMenuItems = const [],
     this.actions,
+    this.keepActionsUnderSheet = false,
     this.statusActions = const [],
     this.backAction,
     this.isLoading = false,
@@ -787,7 +791,9 @@ class ScaffoldState extends State<Scaffold>
       isCompactBar(context, isMobileView),
     );
     // Under a sheet the bar drops its actions, so none reads as the sheet's.
-    final uncovered = ReverseAnimation(sheetCoverOf(context));
+    final uncovered = widget.keepActionsUnderSheet
+        ? kAlwaysCompleteAnimation
+        : ReverseAnimation(sheetCoverOf(context));
     return ScaffoldBar(
       isCompact: isCompact,
       backgroundColor: widget.backgroundColor,
