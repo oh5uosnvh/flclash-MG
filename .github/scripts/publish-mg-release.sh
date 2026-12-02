@@ -98,12 +98,21 @@ for asset in "${assets[@]}"; do
     '{name: $name, digest: $digest, state: "uploaded"}'
 done > "$stage/expected-assets.jsonl"
 
-cat > "$stage/release-notes.md" <<'NOTES'
+if [[ $tag == v0.9.5-rs.mg.3 ]]; then
+  cat > "$stage/release-notes.md" <<'NOTES'
+- 配置排序：长按拖动手柄，手指到达列表上缘或下缘时立即以相同的最高速度滚动，无需拖出弹窗。
+- 配置页新增归类预览和正则搜索，排序弹窗关闭时顶栏按钮保持可见。
+- 托管配置支持清空代理、删除当前分组中的超时代理和长按多选删除，删除前均有确认。
+- Android ARM64 使用正式包名 `com.follow.clash.rs.mg` 和正式签名；Windows x64 提供便携 ZIP。随包提供 `SHA256SUMS`。
+NOTES
+else
+  cat > "$stage/release-notes.md" <<'NOTES'
 - 新增 Ninja 传输（仅 TCP）。保留 X365、Blackstone、ViewTurbo、Shanlian、Fastup 等既有 MG 功能。
 - 延迟测试可选 12、24、36、64 并发，默认 12。真实网络下的高并发稳定性尚未验证。
 - Android ARM64 首次使用正式签名的稳定包名 `com.follow.clash.rs.mg`；旧测试版 `com.follow.clash.rs.mg.dev` 需另行安装正式版，无法覆盖升级。
 - Windows x64 提供便携 ZIP，未进行 Authenticode 签名。两端安装包均可用随附的 `SHA256SUMS` 校验。
 NOTES
+fi
 
 check_tag_commit() {
   local remote_sha

@@ -5,6 +5,7 @@ import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/views/profiles/profiles.dart';
 import 'package:fl_clash/widgets/widgets.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -100,6 +101,27 @@ void _expectRowOrder(WidgetTester tester, Finder sheet, List<String> labels) {
     expect(y, greaterThan(previousY), reason: 'position of $label');
     previousY = y;
   }
+}
+
+const _sortFrames = [
+  Duration(milliseconds: 16),
+  Duration(milliseconds: 8),
+  Duration(milliseconds: 8),
+  Duration(milliseconds: 16),
+];
+
+Future<List<double>> _measureSortScroll(
+  WidgetTester tester,
+  ScrollPosition position,
+) async {
+  final deltas = <double>[];
+  var previous = position.pixels;
+  for (final frame in _sortFrames) {
+    await tester.pump(frame);
+    deltas.add(position.pixels - previous);
+    previous = position.pixels;
+  }
+  return deltas;
 }
 
 void main() {
@@ -199,6 +221,158 @@ void main() {
     (const Size(1100, 1100), SheetType.sideSheet),
     (const Size(360, 900), SheetType.bottomSheet),
   ]) {
+    testWidgets(
+      'a held sort handle scrolls both $sheetType edges at full speed',
+      (tester) async {
+        // Include a mobile system navigation inset without changing the desktop
+        // geometry. The bottom target must still be reachable above this inset.
+        if (sheetType == SheetType.bottomSheet) {
+          const safeArea = FakeViewPadding(bottom: 24);
+          tester.view.padding = safeArea;
+          tester.view.viewPadding = safeArea;
+        }
+        final profiles = List.generate(
+          64,
+          (index) => Profile.normal(
+            label: 'Profile ${index + 1} ${'long profile label ' * 40}',
+          ),
+        );
+        final container = await _pumpProfiles(tester, profiles, size: size);
+        final originalIds = profiles.map((profile) => profile.id).toList();
+        List<int> persistedIds() => [
+          for (final profile in container.read(profilesProvider)) profile.id,
+        ];
+
+        await _tap(tester, _sort);
+        expect(SheetProvider.of(tester.element(_draft))?.type, sheetType);
+        final scrollable = find.descendant(
+          of: _draft,
+          matching: find.byType(Scrollable),
+        );
+        final position = tester.state<ScrollableState>(scrollable).position;
+        final viewport = tester.getRect(scrollable);
+        final firstRow = find.descendant(
+          of: _draft,
+          matching: find.byKey(ValueKey(profiles.first.id.toString())),
+        );
+        // The viewport runs underneath the toolbar; the initial row marks the
+        // start of the unobscured content. Keep both touch points inside it.
+        final topY = tester.getTopLeft(firstRow).dy + 8;
+        final bottomY =
+            viewport.bottom -
+            MediaQuery.paddingOf(tester.element(scrollable)).bottom -
+            8;
+        final middleY = (topY + bottomY) / 2;
+
+        // Leave room to scroll equally far in either direction, so clamping at
+        // the ends does not masquerade as a speed change.
+        position.jumpTo(position.maxScrollExtent / 2);
+        await tester.pumpAndSettle();
+        final handles = find.descendant(
+          of: _draft,
+          matching: find.byType(SortHandle),
+        );
+        Finder middleHandle() {
+          final nearest = handles.hitTestable().evaluate().reduce((a, b) {
+            double distance(Element element) {
+              final box = element.renderObject! as RenderBox;
+              return (box.localToGlobal(box.size.center(Offset.zero)).dy -
+                      middleY)
+                  .abs();
+            }
+
+            return distance(a) < distance(b) ? a : b;
+          });
+          return find.byWidget(nearest.widget);
+        }
+
+        final handle = middleHandle();
+        final draggedIndex = tester.widget<SortHandle>(handle).index;
+        final lift = tester.getCenter(handle);
+        final top = Offset(lift.dx, topY);
+        final bottom = Offset(lift.dx, bottomY);
+        final middle = Offset(lift.dx, middleY);
+        final sheet = tester.getRect(_draft);
+        for (final point in [top, bottom, middle]) {
+          expect(viewport.contains(point), isTrue);
+          expect(sheet.contains(point), isTrue);
+        }
+
+        final gesture = await tester.startGesture(
+          lift,
+          kind: PointerDeviceKind.touch,
+        );
+        await tester.pump(kLongPressTimeout);
+        await tester.pump();
+        final samples = <String, List<double>>{
+          'held in the middle': await _measureSortScroll(tester, position),
+        };
+        Future<void> sampleAt(String phase, Offset point) async {
+          await gesture.moveTo(point);
+          await tester.pump(); // Prime a newly started ticker at t=0.
+          samples[phase] = await _measureSortScroll(tester, position);
+        }
+
+        await sampleAt('bottom edge', bottom);
+        await sampleAt('away from edges', middle);
+        await sampleAt('return to bottom edge', bottom);
+        await sampleAt('reverse to top edge', top);
+        await gesture.up();
+        samples['released at top edge'] = await _measureSortScroll(
+          tester,
+          position,
+        );
+        await tester.pumpAndSettle();
+
+        // Each sample is a fresh delta, including the first timed frame. No
+        // further pointer events occur in any phase. At 1000 logical px/s the
+        // 16 ms and 8 ms frames must move 16 px and 8 px respectively.
+        List<Matcher> atSpeed(int direction) => [
+          for (final frame in _sortFrames)
+            closeTo(direction * frame.inMicroseconds / 1000, 0.01),
+        ];
+        final idle = atSpeed(0);
+        final down = atSpeed(1);
+        final up = atSpeed(-1);
+        expect(samples, {
+          'held in the middle': idle,
+          'bottom edge': down,
+          'away from edges': idle,
+          'return to bottom edge': down,
+          'reverse to top edge': up,
+          'released at top edge': idle,
+        });
+
+        final canceledHandle = middleHandle();
+        final canceledLift = tester.getCenter(canceledHandle);
+        final canceled = await tester.startGesture(canceledLift);
+        await tester.pump(kLongPressTimeout);
+        await canceled.moveTo(Offset(canceledLift.dx, bottomY));
+        await tester.pump();
+        expect(await _measureSortScroll(tester, position), down);
+        await canceled.cancel();
+        expect(await _measureSortScroll(tester, position), idle);
+        await tester.pumpAndSettle();
+        expect(
+          persistedIds(),
+          originalIds,
+          reason: 'dragging only edits the draft',
+        );
+
+        await _tap(tester, _save);
+        expect(_draft, findsNothing);
+        final reordered = persistedIds();
+        final draggedId = originalIds[draggedIndex];
+        expect(reordered, unorderedEquals(originalIds));
+        expect(reordered.indexOf(draggedId), lessThan(draggedIndex));
+        expect(
+          reordered.where((id) => id != draggedId),
+          originalIds.where((id) => id != draggedId),
+          reason: 'only the released drag should change the saved order',
+        );
+      },
+    );
+
     testWidgets('grouping is tentative until the $sheetType is saved', (
       tester,
     ) async {

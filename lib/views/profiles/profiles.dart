@@ -13,6 +13,7 @@ import 'package:fl_clash/views/managed_profile_labels.dart';
 import 'package:fl_clash/views/profiles/custom/custom.dart';
 import 'package:fl_clash/views/profiles/extend/extend.dart';
 import 'package:fl_clash/widgets/widgets.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,6 +21,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'add.dart';
 import 'edit.dart';
 import 'preview.dart';
+
+part 'sort_drag.dart';
 
 const _profileMenuWidth = 48.0;
 const _profileMenuHeight = 28.0;
@@ -845,6 +848,7 @@ class ReorderableProfilesSheet extends ConsumerStatefulWidget {
 class _ReorderableProfilesSheetState
     extends ConsumerState<ReorderableProfilesSheet> {
   late List<Profile> profiles;
+  _ProfileEdgeDrag? _edgeDrag;
 
   @override
   void initState() {
@@ -852,21 +856,76 @@ class _ReorderableProfilesSheetState
     profiles = List.from(widget.profiles);
   }
 
-  Widget _buildItem(int index) {
+  @override
+  void dispose() {
+    _edgeDrag?.detach();
+    super.dispose();
+  }
+
+  void _startReorder(BuildContext context, PointerDownEvent event, int index) {
+    final list = SliverReorderableList.maybeOf(context);
+    if (list == null || _edgeDrag != null) return;
+    final scrollable = Scrollable.of(context);
+    final row = context.size;
+    final viewport = scrollable.context.size;
+    if (row == null ||
+        viewport == null ||
+        row.height > viewport.height ||
+        row.width > viewport.width) {
+      return;
+    }
+    final topInset = context.appBarInset;
+    final bottomInset = context.bottomInset;
+    final recognizer = switch (event.kind) {
+      PointerDeviceKind.mouse || PointerDeviceKind.trackpad =>
+        VerticalMultiDragGestureRecognizer(debugOwner: this),
+      _ => DelayedMultiDragGestureRecognizer(debugOwner: this),
+    };
+    recognizer.gestureSettings = MediaQuery.maybeGestureSettingsOf(context);
+    list.startItemDragReorder(
+      index: index,
+      event: event,
+      recognizer: recognizer,
+    );
+    final start = recognizer.onStart;
+    if (start == null) return;
+    recognizer.onStart = (point) {
+      final drag = start(point);
+      if (drag == null) return null;
+      return _edgeDrag = _ProfileEdgeDrag(
+        drag: drag,
+        scrollable: scrollable,
+        point: point,
+        topInset: topInset,
+        bottomInset: bottomInset,
+        onStop: () => _edgeDrag = null,
+      );
+    };
+  }
+
+  Widget _buildItem(int index, {required bool draggable}) {
     final position = ItemPosition.get(index, profiles.length);
     final profile = profiles[index];
-    return ReorderDragStartListener(
-      key: Key(profile.id.toString()),
-      index: index,
-      child: ItemPositionProvider(
-        position: position,
-        child: DecorationListItem(
-          contentPadding: EdgeInsetsDirectional.only(
-            start: context.listInsets.leading,
-          ),
-          trailing: SortHandle(index: index),
-          title: Text(profile.realLabel),
+    final item = ItemPositionProvider(
+      position: position,
+      child: DecorationListItem(
+        contentPadding: EdgeInsetsDirectional.only(
+          start: context.listInsets.leading,
         ),
+        trailing: SortHandle(index: index),
+        title: Text(
+          profile.realLabel,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
+    );
+    if (!draggable) return item;
+    return Builder(
+      key: Key(profile.id.toString()),
+      builder: (context) => Listener(
+        onPointerDown: (event) => _startReorder(context, event, index),
+        child: item,
       ),
     );
   }
@@ -912,23 +971,25 @@ class _ReorderableProfilesSheetState
         onPressed: _handleSave,
         tooltip: context.appLocalizations.save,
       ),
-      body: PrismReorderableListView(
-        padding: context.listInsets.page(
-          top: context.contentTopPadding,
-          bottom: 32 + context.bottomInset,
+      body: DragBoundary(
+        child: PrismReorderableListView(
+          padding: context.listInsets.page(
+            top: context.contentTopPadding,
+            bottom: 32 + context.bottomInset,
+          ),
+          proxyDecorator: (child, index, animation) => commonProxyDecorator(
+            _buildItem(index, draggable: false),
+            index,
+            animation,
+          ),
+          onReorderItem: (oldIndex, newIndex) {
+            setState(() {
+              profiles = profiles.copyAndReorder(oldIndex, newIndex);
+            });
+          },
+          itemBuilder: (_, index) => _buildItem(index, draggable: true),
+          itemCount: profiles.length,
         ),
-        proxyDecorator: (child, index, animation) {
-          return commonProxyDecorator(_buildItem(index), index, animation);
-        },
-        onReorderItem: (oldIndex, newIndex) {
-          setState(() {
-            profiles = profiles.copyAndReorder(oldIndex, newIndex);
-          });
-        },
-        itemBuilder: (_, index) {
-          return _buildItem(index);
-        },
-        itemCount: profiles.length,
       ),
       title: appLocalizations.profilesSort,
     );
