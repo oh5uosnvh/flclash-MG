@@ -30,9 +30,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' show basename, basenameWithoutExtension, join;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
+import 'package:yaml/yaml.dart' show YamlList, YamlMap, YamlNode;
+import 'package:yaml_edit/yaml_edit.dart';
 
 part 'actions/common.dart';
 part 'actions/managed_profiles.dart';
+part 'actions/local_proxy_yaml.dart';
 part 'actions/setup.dart';
 part 'actions/backup.dart';
 part 'actions/core.dart';

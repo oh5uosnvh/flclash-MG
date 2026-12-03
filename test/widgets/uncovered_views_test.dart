@@ -288,7 +288,7 @@ void main() {
         await openProxiesMenu(tester);
         final hide = inMenu(find.text('隐藏超时代理'));
         final delete = inMenu(find.text(labels.deleteTimeouts));
-        expect(delete, managed ? findsOneWidget : findsNothing);
+        expect(delete, findsOneWidget);
         final scrollable = inMenu(find.byType(Scrollable));
         final position = tester.state<ScrollableState>(scrollable).position;
         final card = inMenu(find.byType(PopupMenuCard));
@@ -315,7 +315,7 @@ void main() {
         );
         expect(tester.getCenter(file).dy, lessThan(tester.getCenter(hide).dy));
         expect(hide.hitTestable(), findsOneWidget);
-        if (managed) expect(delete.hitTestable(), findsOneWidget);
+        expect(delete.hitTestable(), findsOneWidget);
         await tester.tap(hide);
         await tester.pumpAndSettle();
         expect(

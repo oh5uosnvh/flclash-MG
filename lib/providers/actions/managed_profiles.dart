@@ -47,7 +47,7 @@ extension ManagedProfilesAction on ProfilesAction {
       final value = resetting
           ? await rootBundle.loadString(managedConversionAsset)
           : text;
-      await ManagedConversionRuntime(value, scriptEvaluator).validate();
+      await ManagedConversionRuntime(value, runProfileScript).validate();
       if (!await preferences.setManagedSetting(
         'conversionJavaScript',
         resetting ? '' : value,
@@ -79,16 +79,30 @@ extension ManagedProfilesAction on ProfilesAction {
 
   Future<({int imported, int skipped})> createManagedProfileWithNodes(
     String label,
-    String text,
-  ) => _managedWrites.run(() async {
+    String text, {
+    bool requireNoCurrentProfile = false,
+  }) => _managedWrites.run(() async {
+    void checkCurrent() {
+      if (requireNoCurrentProfile &&
+          _managedRef.read(currentProfileIdProvider) != null) {
+        throw const FormatException('The current profile changed.');
+      }
+    }
+
+    checkCurrent();
     final result = await _parseManagedNodes(text);
-    await _createManaged(label, result.nodes);
+    await _createManaged(
+      label,
+      result.nodes,
+      requireNoCurrentProfile ? checkCurrent : null,
+    );
     return (imported: result.nodes.length, skipped: result.skipped);
   });
 
   Future<int> _createManaged(
     String label, [
     List<Map<String, dynamic>> proxies = const [],
+    void Function()? checkCurrent,
   ]) async {
     final ref = _managedRef;
     final name = label.trim();
@@ -96,6 +110,7 @@ extension ManagedProfilesAction on ProfilesAction {
     final settings = _managedSettings(await _readManagedSettings());
     final text = buildManagedProfileYaml(settings: settings, proxies: proxies);
     await _validateManagedYaml(text);
+    checkCurrent?.call();
     final profile = Profile.normal(label: name).copyWith(
       type: ProfileType.managed,
       autoUpdate: false,
@@ -104,38 +119,52 @@ extension ManagedProfilesAction on ProfilesAction {
     final file = await _managedFile(profile.id);
     await file.writeAsStringAtomically(text);
     try {
+      checkCurrent?.call();
       await ref.read(profilesProvider.notifier).putAndWait(profile);
     } catch (_) {
       await file.safeDelete();
       rethrow;
     }
-    ref.read(currentProfileIdProvider.notifier).value = profile.id;
+    if (checkCurrent == null || ref.read(currentProfileIdProvider) == null) {
+      ref.read(currentProfileIdProvider.notifier).value = profile.id;
+    }
     return profile.id;
   }
 
   Future<({int imported, int skipped})> importManagedNodes(
     int profileId,
     String text,
-  ) => _managedWrites.run(() async {
-    _requireManagedProfile(profileId);
-    final result = await _parseManagedNodes(text);
-    final file = await _managedFile(profileId);
-    final previous = await file.readAsString();
-    final settings = _managedSettings(await _readManagedSettings());
-    final next = buildManagedProfileYaml(
-      proxies: result.nodes,
-      settings: settings,
-      previousYaml: previous,
-    );
-    await _saveManagedEdit(profileId, file, previous, next);
-    return (imported: result.nodes.length, skipped: result.skipped);
-  });
+  ) {
+    final requireTarget = _proxyEditTarget(profileId);
+    return _managedWrites.run(() async {
+      requireTarget();
+      final profile = requireTarget();
+      final file = await _managedFile(profileId);
+      final previous = await _readProxyEditYaml(file);
+      final result = await _parseManagedNodes(text);
+      final next = profile.isManaged
+          ? buildManagedProfileYaml(
+              proxies: result.nodes,
+              settings: _managedSettings(await _readManagedSettings()),
+              previousYaml: previous,
+            )
+          : await compute(_appendLocalProxies, (previous, result.nodes));
+      await _saveManagedEdit(
+        profileId,
+        file,
+        previous,
+        next,
+        beforeWrite: () => requireTarget(),
+      );
+      return (imported: result.nodes.length, skipped: result.skipped);
+    });
+  }
 
   Future<ManagedNodeInput> _parseManagedNodes(String text) async {
     _requireManagedSize(text);
     final runtime = ManagedConversionRuntime(
       await readManagedSetting('script'),
-      scriptEvaluator,
+      runProfileScript,
     );
     final input = await readManagedNodeInput(text, (link) async {
       final decoded = await _core.decodeShareLinks([link]);
@@ -209,10 +238,10 @@ extension ManagedProfilesAction on ProfilesAction {
   );
 
   Future<ManagedProfileConfig> _readManagedDeletionConfig(int id) async {
-    _requireManagedProfile(id);
+    _requireProxyEditProfile(id);
     final file = await _managedFile(id);
-    final text = await file.readAsString();
-    _requireManagedProfile(id);
+    final text = await _readProxyEditYaml(file);
+    _requireProxyEditProfile(id);
     return parseManagedProfileYaml(text);
   }
 
@@ -224,11 +253,12 @@ extension ManagedProfilesAction on ProfilesAction {
     required String changedMessage,
   }) {
     final snapshot = Set<String>.unmodifiable(confirmed);
+    final requireTarget = _proxyEditTarget(id);
     return _managedWrites.run(() async {
-      _requireManagedProfile(id);
+      final profile = requireTarget();
       final file = await _managedFile(id);
-      final previous = await file.readAsString();
-      _requireManagedProfile(id);
+      final previous = await _readProxyEditYaml(file);
+      requireTarget();
       final config = parseManagedProfileYaml(previous);
       void checkConfirmed() {
         final available = candidates(config);
@@ -241,25 +271,43 @@ extension ManagedProfilesAction on ProfilesAction {
 
       checkConfirmed();
       if (snapshot.isEmpty) return;
-      final next = removeManagedProfileProxies(
-        current: config,
-        names: snapshot,
-      );
+      final next = profile.isManaged
+          ? encodeManagedProfileYaml(
+              removeManagedProfileProxies(current: config, names: snapshot),
+            )
+          : await compute(_removeLocalProxies, (previous, snapshot));
       await _saveManagedEdit(
         id,
         file,
         previous,
-        encodeManagedProfileYaml(next),
-        beforeWrite: checkConfirmed,
+        next,
+        beforeWrite: () {
+          requireTarget();
+          checkConfirmed();
+        },
         removedNames: snapshot,
       );
     });
   }
 
-  Profile _requireManagedProfile(int id) {
+  Profile Function() _proxyEditTarget(int id) {
+    final initial = _managedRef.read(profilesProvider).getProfile(id);
+    final currentId = _managedRef.read(currentProfileIdProvider);
+    return () {
+      final profile = _requireProxyEditProfile(id);
+      if ((currentId != null && currentId != id) ||
+          _managedRef.read(currentProfileIdProvider) != currentId ||
+          profile.type != initial?.type) {
+        throw const FormatException('The proxy edit target changed.');
+      }
+      return profile;
+    };
+  }
+
+  Profile _requireProxyEditProfile(int id) {
     final profile = _managedRef.read(profilesProvider).getProfile(id);
-    if (profile == null || !profile.isManaged) {
-      throw const FormatException('Select an independent profile first.');
+    if (profile == null || !profile.canEditProxyNodes) {
+      throw const FormatException('Select a local YAML profile first.');
     }
     return profile;
   }
@@ -310,12 +358,16 @@ extension ManagedProfilesAction on ProfilesAction {
     final ref = _managedRef;
     if (next == previous) return;
     await _validateManagedYaml(next);
-    if (await file.readAsString() != previous) {
-      throw const FormatException('The profile changed. Try again.');
-    }
-    _requireManagedProfile(id);
-    beforeWrite?.call();
-    await file.writeAsStringAtomically(next);
+    await file.writeAsStringAtomically(
+      next,
+      beforeReplace: () async {
+        if (await file.readAsString() != previous) {
+          throw const FormatException('The profile changed. Try again.');
+        }
+        _requireProxyEditProfile(id);
+        beforeWrite?.call();
+      },
+    );
     final profile = ref.read(profilesProvider).getProfile(id);
     if (profile == null) {
       await file.safeDelete();
@@ -348,6 +400,15 @@ extension ManagedProfilesAction on ProfilesAction {
       );
     }
   }
+}
+
+class EncryptedProxyEditException implements Exception {
+  const EncryptedProxyEditException();
+}
+
+Future<String> _readProxyEditYaml(File file) async {
+  if (await file.isAgeEncrypted) throw const EncryptedProxyEditException();
+  return file.readAsString();
 }
 
 Future<File> _managedFile(int id) async =>

@@ -42,20 +42,27 @@ extension FileExt on File {
   }
 
   /// Writes to one file must not overlap: they share the temporary sibling.
-  Future<void> writeAsStringAtomically(String content) async {
+  Future<void> writeAsStringAtomically(
+    String content, {
+    Future<void> Function()? beforeReplace,
+  }) async {
     final temp = File('$path.$pid.tmp');
     try {
       await temp.parent.create(recursive: true);
       await temp.writeAsString(content, flush: true);
-      await temp._renameRetryingWhileHeldOpen(path);
+      await temp._renameRetryingWhileHeldOpen(path, beforeReplace);
     } catch (_) {
       await temp.delete().then((_) {}, onError: (_) {});
       rethrow;
     }
   }
 
-  Future<void> _renameRetryingWhileHeldOpen(String target) async {
+  Future<void> _renameRetryingWhileHeldOpen(
+    String target, [
+    Future<void> Function()? beforeReplace,
+  ]) async {
     for (var attempt = 1; ; attempt++) {
+      if (beforeReplace != null) await beforeReplace();
       try {
         await rename(target);
         return;

@@ -341,12 +341,186 @@ rules: ['MATCH,Main']
         action.previewManagedProxyNames(profile.id),
         throwsFormatException,
       );
-      profiles.put(profile.copyWith(type: ProfileType.file));
+      profiles.put(profile.copyWith(type: ProfileType.file, url: _url));
       await expectLater(
         action.deleteManagedProxies(profile.id, {_a}),
         throwsFormatException,
       );
       expect(await file.readAsString(), _original);
+    },
+  );
+
+  test(
+    'local file edits preserve unrelated YAML and remain file profiles',
+    () async {
+      profile = profile.copyWith(type: ProfileType.file);
+      container.read(profilesProvider.notifier).put(profile);
+      activate();
+      const unknown = '''# retain exact unknown YAML
+x-future: &future {mode: 'on', value: 00042}
+x-use: *future
+''';
+      await file.writeAsString('$_original$unknown');
+      final previousEvaluator = scriptEvaluator;
+      addTearDown(() => scriptEvaluator = previousEvaluator);
+      scriptEvaluator = ({required script, required config}) async => config;
+      when(() => mocks.api.validateProxies(any())).thenAnswer((_) async => {});
+      final imported = await action.importManagedNodes(profile.id, '''
+proxies:
+  - {name: New, type: http, server: example.invalid, port: 8080}
+''');
+      expect(imported, (imported: 1, skipped: 0));
+      final appended = await file.readAsString();
+      expect(appended, endsWith(unknown));
+      expect(appended, contains("  - {name: '🇭🇰 A', type: ss}"));
+      expect(groupNames(parseManagedProfileYaml(appended), 'Main'), [
+        _a,
+        'B',
+        'DIRECT',
+        'New',
+      ]);
+
+      record(_a, delayTimedOutValue);
+      final timedOut = await action.previewManagedTimeouts(
+        profile.id,
+        groupMembers: {_a, 'B'},
+      );
+      expect(timedOut, {_a});
+      await action.deleteManagedTimeouts(
+        profile.id,
+        timedOut,
+        groupMembers: {_a, 'B'},
+      );
+      final afterTimeout = await file.readAsString();
+      expect(afterTimeout, endsWith(unknown));
+      expect(groupNames(parseManagedProfileYaml(afterTimeout), 'Main'), [
+        'B',
+        'DIRECT',
+        'New',
+      ]);
+      expect(await action.previewManagedProxyNames(profile.id), {
+        'B',
+        'C',
+        'New',
+      });
+      expect(container.read(profilesProvider).single.type, ProfileType.file);
+      expect(setup.calls, 2);
+    },
+  );
+
+  test('local import adds a selector when the file has no groups', () async {
+    profile = profile.copyWith(type: ProfileType.file);
+    container.read(profilesProvider.notifier).put(profile);
+    await file.writeAsString("rules: ['MATCH,DIRECT']\n");
+    final previousEvaluator = scriptEvaluator;
+    addTearDown(() => scriptEvaluator = previousEvaluator);
+    scriptEvaluator = ({required script, required config}) async => config;
+    when(() => mocks.api.validateProxies(any())).thenAnswer((_) async => {});
+    await action.importManagedNodes(profile.id, '''
+proxies:
+  - {name: New, type: http, server: example.invalid, port: 8080}
+''');
+    final saved = parseManagedProfileYaml(await file.readAsString());
+    expect(groupNames(saved, 'Proxies'), ['New']);
+    expect(saved['rules'], ['MATCH,DIRECT']);
+  });
+
+  test('local clear all repairs empty groups with core validation', () async {
+    profile = profile.copyWith(type: ProfileType.file);
+    container.read(profilesProvider.notifier).put(profile);
+    final names = await action.previewManagedProxyNames(profile.id);
+    await action.deleteManagedProxies(profile.id, names, requireAll: true);
+    final saved = parseManagedProfileYaml(await file.readAsString());
+    expect(groupNames(saved, 'Main'), ['DIRECT']);
+    expect(groupNames(saved, 'Only'), ['REJECT']);
+    expect((saved['proxies'] as List).single['name'], _info);
+    expect(saved['rules'], ['MATCH,Main']);
+    verify(() => mocks.api.validateConfig(any())).called(1);
+  });
+
+  test(
+    'all mutation entry points reject a URL even on a managed profile',
+    () async {
+      final profiles = container.read(profilesProvider.notifier);
+      for (final type in [
+        ProfileType.url,
+        ProfileType.file,
+        ProfileType.managed,
+      ]) {
+        profiles.put(profile.copyWith(type: type, url: _url));
+        await expectLater(
+          action.importManagedNodes(profile.id, 'ignored'),
+          throwsFormatException,
+        );
+        await expectLater(
+          action.previewManagedProxyNames(profile.id),
+          throwsFormatException,
+        );
+        await expectLater(
+          action.deleteManagedProxies(profile.id, {_a}),
+          throwsFormatException,
+        );
+        await expectLater(
+          action.deleteManagedTimeouts(profile.id, {_a}),
+          throwsFormatException,
+        );
+      }
+      expect(await file.readAsString(), _original);
+      verifyNever(() => mocks.api.validateConfig(any()));
+    },
+  );
+
+  test(
+    'armored age source bytes are preserved and return a dedicated error',
+    () async {
+      container
+          .read(profilesProvider.notifier)
+          .put(profile.copyWith(type: ProfileType.file));
+      const encrypted = '-----BEGIN AGE ENCRYPTED FILE-----\nopaque\n';
+      await file.writeAsString(encrypted);
+      final encryptionError = throwsA(isA<EncryptedProxyEditException>());
+      await expectLater(
+        action.importManagedNodes(profile.id, 'ignored'),
+        encryptionError,
+      );
+      await expectLater(
+        action.previewManagedProxyNames(profile.id),
+        encryptionError,
+      );
+      await expectLater(
+        action.deleteManagedProxies(profile.id, {_a}),
+        encryptionError,
+      );
+      expect(await file.readAsString(), encrypted);
+      verifyNever(() => mocks.api.validateConfig(any()));
+    },
+  );
+
+  test(
+    'switching profiles or acquiring a remote source aborts before writing',
+    () async {
+      activate();
+      final profiles = container.read(profilesProvider.notifier);
+      final current = container.read(currentProfileIdProvider.notifier);
+      final remote = Profile.normal(url: _url);
+      profiles.put(remote);
+      for (final change in <void Function()>[
+        () => current.value = remote.id,
+        () => profiles.put(profile.copyWith(url: _url)),
+      ]) {
+        current.value = profile.id;
+        profiles.put(profile);
+        when(() => mocks.api.validateConfig(any())).thenAnswer((_) async {
+          change();
+          return [];
+        });
+        await expectLater(
+          action.deleteManagedProxies(profile.id, {_a}),
+          throwsFormatException,
+        );
+        expect(await file.readAsString(), _original);
+        expect(setup.calls, 0);
+      }
     },
   );
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
@@ -6,6 +8,7 @@ import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/views/proxies/card.dart';
 import 'package:fl_clash/views/proxies/proxies.dart';
 import 'package:fl_clash/widgets/widgets.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -28,6 +31,8 @@ const _cancelSelection = 'Cancel selection';
 const _deleteSelected = 'Delete selected proxies';
 const _deleteTimeouts = 'Delete timed-out proxies';
 const _clearAll = 'Clear all proxies';
+const _importClipboard = 'Import from clipboard';
+const _importFile = 'Import from file';
 const _owned = {_live, _first, _second, _outside};
 const _timedOut = {_first, _second, _outside};
 
@@ -36,6 +41,16 @@ class _RecordingProfilesAction extends ProfilesAction {
   final proxyDeletes = <(int, Set<String>, bool)>[];
   final timeoutPreviews = <(int, Set<String>?, String?)>[];
   final timeoutDeletes = <(int, Set<String>, Set<String>?, String?)>[];
+  final imports = <(int, String)>[];
+
+  @override
+  Future<({int imported, int skipped})> importManagedNodes(
+    int id,
+    String text,
+  ) async {
+    imports.add((id, text));
+    return (imported: 1, skipped: 0);
+  }
 
   @override
   Future<Set<String>> previewManagedProxyNames(int id) async {
@@ -93,6 +108,8 @@ Future<({_RecordingProfilesAction profiles, _RecordingProxiesAction proxies})>
 _pumpProxies(
   WidgetTester tester, {
   ProfileType type = ProfileType.managed,
+  String url = '',
+  String currentGroup = _group,
   bool hideTimeouts = false,
   String query = '',
 }) async {
@@ -112,7 +129,8 @@ _pumpProxies(
             id: _profileId,
             type: type,
             label: 'Test profile',
-            currentGroupName: _group,
+            url: url,
+            currentGroupName: currentGroup,
             autoUpdateDuration: Duration.zero,
           ),
         ]),
@@ -432,28 +450,128 @@ void main() {
     expect(proxies.changes, isEmpty);
   });
 
-  testWidgets('ordinary profiles keep normal selection without bulk actions', (
-    tester,
-  ) async {
-    final (:profiles, :proxies) = await _pumpProxies(
+  for (final type in ProfileType.values) {
+    testWidgets('$type with a subscription URL hides proxy editing', (
       tester,
-      type: ProfileType.file,
+    ) async {
+      final (:profiles, :proxies) = await _pumpProxies(
+        tester,
+        type: type,
+        url: 'https://example.invalid/subscription',
+      );
+      await _openCardMenu(tester);
+      expect(_inMenu('Select'), findsOneWidget);
+      expect(_inMenu(_multiSelect), findsNothing);
+      await _tap(tester, _inMenu('Select'));
+      await _tap(tester, _proxyName(_first));
+      expect(proxies.changes, [(_group, _live), (_group, _first)]);
+
+      await _openOverflow(tester);
+      for (final label in [
+        _importClipboard,
+        _importFile,
+        _deleteTimeouts,
+        _clearAll,
+      ]) {
+        expect(_inMenu(label), findsNothing);
+      }
+      expect(profiles.namePreviews, isEmpty);
+      expect(profiles.timeoutPreviews, isEmpty);
+      expect(profiles.proxyDeletes, isEmpty);
+      expect(profiles.timeoutDeletes, isEmpty);
+      expect(profiles.imports, isEmpty);
+    });
+  }
+
+  for (final type in [ProfileType.file, ProfileType.managed]) {
+    testWidgets(
+      '$type keeps overflow edits and selection in a different group',
+      (tester) async {
+        final (:profiles, :proxies) = await _pumpProxies(
+          tester,
+          type: type,
+          currentGroup: _otherGroup,
+        );
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (call) async => call.method == 'Clipboard.getData'
+              ? {'text': 'example proxy input'}
+              : null,
+        );
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            SystemChannels.platform,
+            null,
+          ),
+        );
+
+        await _openOverflow(tester);
+        for (final label in [
+          _importClipboard,
+          _importFile,
+          _deleteTimeouts,
+          _clearAll,
+        ]) {
+          expect(_inMenu(label), findsOneWidget);
+        }
+        await _tap(tester, _inMenu(_importClipboard));
+        expect(profiles.imports, [(_profileId, 'example proxy input')]);
+
+        await tester.longPress(_proxyName(_outside));
+        await tester.pumpAndSettle();
+        await _tap(tester, _inMenu(_multiSelect));
+        await _tap(tester, _proxyName(_outside));
+        expect(_badge(_outside), findsOneWidget);
+        await _tap(tester, _inBar(find.byTooltip(_deleteSelected)));
+        _expectDeleteConfirmation(tester);
+        await _tap(tester, _inDialog('Delete'));
+        final (id, names, requireAll) = profiles.proxyDeletes.single;
+        expect(id, _profileId);
+        expect(names, {_outside});
+        expect(requireAll, isFalse);
+        expect(proxies.changes, isEmpty);
+      },
     );
-    await _openCardMenu(tester);
-    expect(_inMenu('Select'), findsOneWidget);
-    expect(_inMenu('Add to local proxies'), findsOneWidget);
-    expect(_inMenu(_multiSelect), findsNothing);
-    await _tap(tester, _inMenu('Select'));
-    await _tap(tester, _proxyName(_first));
-    expect(proxies.changes, [(_group, _live), (_group, _first)]);
-    expect(_inBar(find.byTooltip(_cancelSelection)), findsNothing);
-    expect(_inBar(find.byTooltip(_deleteSelected)), findsNothing);
-    await _openOverflow(tester);
-    expect(_inMenu(_deleteTimeouts), findsNothing);
-    expect(_inMenu(_clearAll), findsNothing);
-    expect(profiles.namePreviews, isEmpty);
-    expect(profiles.timeoutPreviews, isEmpty);
-    expect(profiles.proxyDeletes, isEmpty);
-    expect(profiles.timeoutDeletes, isEmpty);
-  });
+  }
+
+  testWidgets(
+    'switching to a subscription during clipboard read aborts import',
+    (tester) async {
+      final (:profiles, proxies: _) = await _pumpProxies(
+        tester,
+        type: ProfileType.file,
+      );
+      final clipboard = Completer<Object?>();
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async =>
+            call.method == 'Clipboard.getData' ? clipboard.future : null,
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+
+      await _openOverflow(tester);
+      await _tap(tester, _inMenu(_importClipboard));
+      const remoteId = _profileId + 1;
+      final container = globalState.container;
+      container
+          .read(profilesProvider.notifier)
+          .put(
+            const Profile(
+              id: remoteId,
+              type: ProfileType.url,
+              url: 'https://example.invalid/subscription',
+              autoUpdateDuration: Duration.zero,
+            ),
+          );
+      container.read(currentProfileIdProvider.notifier).value = remoteId;
+      clipboard.complete({'text': 'example proxy input'});
+      await tester.pumpAndSettle();
+      expect(profiles.imports, isEmpty);
+    },
+  );
 }

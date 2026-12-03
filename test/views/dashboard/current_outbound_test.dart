@@ -53,6 +53,24 @@ class _RecordingSetupAction extends SetupAction {
   }
 }
 
+class _PendingCoreRestart extends CoreAction {
+  final connection = Completer<bool>();
+  final runtimeReady = Completer<void>();
+
+  @override
+  Future<bool> restartCore() async {
+    final status = ref.read(coreStatusProvider.notifier);
+    status.value = CoreStatus.connecting;
+    if (!await connection.future) {
+      status.value = CoreStatus.disconnected;
+      return false;
+    }
+    status.value = CoreStatus.connected;
+    await runtimeReady.future;
+    return ref.read(setupActionProvider.notifier).setRunning(true);
+  }
+}
+
 class _Ips extends OutboundIpProbe {
   @override
   RoutedProbeState<String, IpInfo> build() => const RoutedProbeState({
@@ -603,6 +621,7 @@ void main() {
         profilesProvider.overrideWithValue(profiles),
         outboundIpProbeProvider.overrideWith(_Ips.new),
         ipQualityProvider.overrideWith((_, _) async => _residential),
+        coreActionProvider.overrideWith(_PendingCoreRestart.new),
         setupActionProvider.overrideWith(_RecordingSetupAction.new),
         suspendProvider.overrideWithValue(suspended),
       ],
@@ -632,6 +651,31 @@ void main() {
 
     Finder startButton() =>
         find.byWidgetPredicate((widget) => widget is PressRegion).last;
+
+    double turn(WidgetTester tester) {
+      final paint = tester.widget<CustomPaint>(
+        find
+            .descendant(of: startButton(), matching: find.byType(CustomPaint))
+            .first,
+      );
+      return (paint.painter! as dynamic).turn as double;
+    }
+
+    Future<void> expectSteadySpin(WidgetTester tester, int frames) async {
+      const frame = Duration(milliseconds: 16);
+      for (var i = 0; i < frames; i++) {
+        final previousTurn = turn(tester);
+        await tester.pump(frame);
+        expect(turn(tester) - previousTurn, closeTo(0.016 * 2.3 / 9, 0.00001));
+      }
+    }
+
+    _PendingCoreRestart prepareRestart() {
+      container = containerWith();
+      container.read(coreStatusProvider.notifier).value =
+          CoreStatus.disconnected;
+      return container.read(coreActionProvider.notifier) as _PendingCoreRestart;
+    }
 
     testWidgets('dispatches each toggle through the shared running state', (
       tester,
@@ -666,26 +710,17 @@ void main() {
 
       final eyes = find.byKey(const ValueKey('vpn-toggle-eyes'));
       double eyeScale() => tester.widget<Transform>(eyes).transform.entry(1, 1);
-      double turn() {
-        final paint = tester.widget<CustomPaint>(
-          find
-              .descendant(of: startButton(), matching: find.byType(CustomPaint))
-              .first,
-        );
-        return (paint.painter! as dynamic).turn as double;
-      }
 
-      expect(turn(), 0);
+      expect(turn(tester), 0);
       await tester.pump(const Duration(seconds: 4));
-      expect(turn(), 0);
+      expect(turn(tester), 0);
       expect(eyeScale(), 1);
 
       await tester.tap(startButton());
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 600));
-      final initialTurn = turn();
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(turn() - initialTurn, closeTo(0.3 * 2.3 / 9, 0.001));
+      await expectSteadySpin(tester, 50);
+      final initialTurn = turn(tester);
+      await tester.pump(const Duration(milliseconds: 100));
       expect(eyeScale(), 1);
 
       final blinks = <int>[];
@@ -702,18 +737,68 @@ void main() {
       for (var i = 1; i < blinks.length; i++) {
         expect(blinks[i] - blinks[i - 1], inInclusiveRange(1480, 3020));
       }
-      expect(turn(), greaterThan(initialTurn));
+      expect(turn(tester), greaterThan(initialTurn));
 
       await tester.tap(startButton());
       await tester.pumpAndSettle();
-      final stoppedTurn = turn();
+      final stoppedTurn = turn(tester);
       await tester.pump(const Duration(seconds: 4));
-      expect(turn(), stoppedTurn);
+      expect(turn(tester), stoppedTurn);
       expect(eyeScale(), 1);
       expect(find.byTooltip('Start'), findsOneWidget);
     });
 
-    testWidgets('keeps the running button still with reduced motion', (
+    testWidgets('keeps the same spin while Core starts and confirms running', (
+      tester,
+    ) async {
+      final restart = prepareRestart();
+      await pumpCard(tester);
+
+      await tester.tap(startButton());
+      await tester.pump();
+      expect(container.read(coreStatusProvider), CoreStatus.connecting);
+      expect(container.read(isStartProvider), isFalse);
+      expect(find.byTooltip('Start'), findsOneWidget);
+      await expectSteadySpin(tester, 12);
+
+      restart.connection.complete(true);
+      await expectSteadySpin(tester, 20);
+      expect(container.read(coreStatusProvider), CoreStatus.connected);
+      expect(container.read(isStartProvider), isFalse);
+
+      restart.runtimeReady.complete();
+      await expectSteadySpin(tester, 4);
+      expect(container.read(isStartProvider), isTrue);
+      expect(find.byTooltip('Stop'), findsOneWidget);
+
+      final stoppedTurn = turn(tester);
+      container.read(runTimeProvider.notifier).value = null;
+      await tester.pump(const Duration(seconds: 1));
+      expect(turn(tester), stoppedTurn);
+      expect(find.byTooltip('Start'), findsOneWidget);
+    });
+
+    testWidgets('stops spinning immediately on a failed Core restart', (
+      tester,
+    ) async {
+      final restart = prepareRestart();
+      await pumpCard(tester);
+
+      await tester.tap(startButton());
+      await tester.pump();
+      await expectSteadySpin(tester, 12);
+      expect(turn(tester), greaterThan(0));
+
+      final failedTurn = turn(tester);
+      restart.connection.complete(false);
+      await tester.pump(const Duration(seconds: 1));
+      expect(turn(tester), failedTurn);
+      expect(container.read(coreStatusProvider), CoreStatus.disconnected);
+      expect(container.read(isStartProvider), isFalse);
+      expect(find.byTooltip('Start'), findsOneWidget);
+    });
+
+    testWidgets('keeps the button still through startup with reduced motion', (
       tester,
     ) async {
       tester.platformDispatcher.accessibilityFeaturesTestValue =
@@ -721,12 +806,22 @@ void main() {
       addTearDown(
         tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
       );
-      container = containerWith();
-      container.read(runTimeProvider.notifier).value = 1;
+      final restart = prepareRestart();
       await pumpCard(tester);
+
+      await tester.tap(startButton());
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(container.read(coreStatusProvider), CoreStatus.connecting);
+      expect(turn(tester), 0);
+      expect(tester.hasRunningAnimations, isFalse);
+
+      restart.connection.complete(true);
+      restart.runtimeReady.complete();
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 4));
       expect(find.byTooltip('Stop'), findsOneWidget);
+      expect(turn(tester), 0);
       expect(tester.hasRunningAnimations, isFalse);
     });
 

@@ -14,16 +14,12 @@ final importedRegionMappingProvider = FutureProvider<ManagedRegionMapping?>((
       regionFlagsYaml: flags ?? defaultManagedProfileRegionFlagsYaml,
     );
   } on FormatException {
-    return null;
+    return ManagedRegionMapping.defaults;
   }
 });
 
 final importedProxyDisplayNameProvider = Provider.autoDispose
     .family<String, String>((ref, name) {
-      final type = ref.watch(
-        currentProfileProvider.select((profile) => profile?.type),
-      );
-      if (type != ProfileType.file && type != ProfileType.url) return name;
       if (name.isEmpty || reservedCustomProxyNames.contains(name)) return name;
       final isGroup = ref.watch(
         groupsProvider.select((groups) => groups.getGroup(name) != null),

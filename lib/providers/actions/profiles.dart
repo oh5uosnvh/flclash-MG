@@ -10,6 +10,11 @@ class ProfilesAction extends _$ProfilesAction {
   @override
   void build() {}
 
+  Future<({int imported, int skipped})> importManagedNodes(
+    int profileId,
+    String text,
+  ) => ManagedProfilesAction(this).importManagedNodes(profileId, text);
+
   Future<Set<String>> previewManagedProxyNames(int profileId) =>
       ManagedProfilesAction(this).previewManagedProxyNames(profileId);
 

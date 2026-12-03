@@ -1011,7 +1011,7 @@ class _ProfileGroupingPreview extends StatelessWidget {
         onPressed: () => Navigator.of(context).pop(true),
         tooltip: appLocalizations.save,
       ),
-      body: ListView.builder(
+      body: PrismListView(
         padding: context.listInsets.page(
           top: context.contentTopPadding,
           bottom: 32 + context.bottomInset,

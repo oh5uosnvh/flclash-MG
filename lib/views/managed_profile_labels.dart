@@ -43,6 +43,9 @@ class ManagedProfileLabels {
   String get importFailed => _zh
       ? '无法导入代理，请检查内容和目标配置。'
       : 'Could not import proxies. Check the input and the target profile.';
+  String get encryptedProxyEdit => _zh
+      ? '无法直接编辑加密配置中的代理。'
+      : 'Proxies cannot be edited in an encrypted config.';
   String importCounts(int imported, int skipped) => _zh
       ? '已导入 $imported 个代理，跳过 $skipped 个。'
       : 'Imported: $imported. Skipped: $skipped.';

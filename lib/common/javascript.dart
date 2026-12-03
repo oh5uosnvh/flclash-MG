@@ -12,6 +12,11 @@ typedef ScriptEvaluator =
 @visibleForTesting
 ScriptEvaluator scriptEvaluator = evaluateScript;
 
+Future<String> runProfileScript({
+  required String script,
+  required String config,
+}) => scriptEvaluator(script: script, config: config);
+
 Future<Map<String, dynamic>> handleEvaluate(
   String scriptContent,
   Map<String, dynamic> config,

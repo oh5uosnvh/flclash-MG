@@ -1,4 +1,4 @@
-import 'package:fl_clash/common/preferences.dart';
+import 'package:fl_clash/core/core.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
@@ -9,11 +9,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
+import '../helpers/host_scaffold.dart';
+import '../helpers/preferences.dart';
 import '../helpers/test_app.dart';
 import '../helpers/test_profiles.dart';
-import '../helpers/host_scaffold.dart';
 
 const _testUrl = 'https://example.com/generate_204';
 
@@ -37,7 +37,8 @@ void main() {
 
   late ProviderContainer container;
 
-  setUp(() {
+  setUp(() async {
+    await mockPreferences();
     _RecordingProxiesAction.tested.clear();
     _RecordingProxiesAction.selected.clear();
     container = ProviderContainer(
@@ -60,7 +61,10 @@ void main() {
   Future<void> pumpCards(
     WidgetTester tester,
     ProxyCardType type, {
-    List<String> names = const ['proxy 0', 'proxy 1'],
+    List<Proxy> proxies = const [
+      Proxy(name: 'proxy 0', type: 'Shadowsocks'),
+      Proxy(name: 'proxy 1', type: 'Shadowsocks'),
+    ],
   }) async {
     tester.view.physicalSize = const Size(900, 600);
     tester.view.devicePixelRatio = 1;
@@ -74,14 +78,14 @@ void main() {
           homeBuilder: (child) => HostScaffold(body: child),
           child: Column(
             children: [
-              for (final (index, name) in names.indexed)
+              for (final (index, proxy) in proxies.indexed)
                 SizedBox(
                   height: 120,
                   child: ProxyCard(
                     key: ValueKey('proxy $index'),
                     groupName: 'group',
                     testUrl: _testUrl,
-                    proxy: Proxy(name: name, type: 'Shadowsocks'),
+                    proxy: proxy,
                     groupType: GroupType.Selector,
                     type: type,
                   ),
@@ -107,18 +111,15 @@ void main() {
     fail('proxy card $index was not reachable by tab');
   }
 
-  testWidgets('only ordinary profiles show flags and actions use raw names', (
+  testWidgets('every profile shows flags and actions use raw node names', (
     tester,
   ) async {
-    SharedPreferences.setMockInitialValues({
-      'managedProfile.regions': '{West: [edgewest]}',
-      'managedProfile.flags': '{West: 🇫🇷}',
-    });
-    await tester.runAsync(preferences.rebind);
-    addTearDown(() async {
-      SharedPreferences.setMockInitialValues({});
-      await preferences.rebind();
-    });
+    await tester.runAsync(
+      () => mockPreferences({
+        'managedProfile.regions': '{West: [edgewest]}',
+        'managedProfile.flags': '{West: 🇫🇷}',
+      }),
+    );
     const profile = Profile(id: 1, autoUpdateDuration: Duration.zero);
     final profiles = container.read(profilesProvider.notifier);
     profiles.put(profile);
@@ -133,7 +134,10 @@ void main() {
     await pumpCards(
       tester,
       ProxyCardType.standard,
-      names: [raw, alreadyFlagged],
+      proxies: const [
+        Proxy(name: raw, type: 'Shadowsocks'),
+        Proxy(name: alreadyFlagged, type: 'Shadowsocks'),
+      ],
     );
     expect(find.text(decorated, findRichText: true), findsOneWidget);
     expect(find.text(alreadyFlagged, findRichText: true), findsOneWidget);
@@ -143,24 +147,17 @@ void main() {
     await tester.tap(find.text('789 ms'));
     expect(_RecordingProxiesAction.tested, [raw]);
 
-    for (final type in [
-      ProfileType.url,
-      ProfileType.custom,
-      ProfileType.managed,
-    ]) {
+    for (final type in ProfileType.values) {
       profiles.put(profile.copyWith(type: type));
       await tester.pumpAndSettle();
-      expect(
-        find.text(
-          type == ProfileType.url ? decorated : raw,
-          findRichText: true,
-        ),
-        findsOneWidget,
-      );
+      expect(find.text(decorated, findRichText: true), findsOneWidget);
+      expect(find.text(alreadyFlagged, findRichText: true), findsOneWidget);
     }
 
-    profiles.put(profile);
+    container.read(currentProfileIdProvider.notifier).value = null;
     await tester.pumpAndSettle();
+    expect(find.text(decorated, findRichText: true), findsOneWidget);
+
     await tester.runAsync(() async {
       await container
           .read(profilesActionProvider.notifier)
@@ -171,6 +168,79 @@ void main() {
     expect(find.text('🇸🇬 $raw', findRichText: true), findsOneWidget);
     expect(find.text(decorated, findRichText: true), findsNothing);
   });
+
+  testWidgets('native subscription nodes keep raw search and group identity', (
+    tester,
+  ) async {
+    const raw = 'HK-01';
+    const nested = 'JP fallback';
+    final groups = groupsOf(
+      const ProxyGroupsDto(
+        order: ['group', nested],
+        groups: [
+          GroupInfo(
+            name: 'group',
+            type: 'Selector',
+            all: [raw, nested],
+            testUrl: _testUrl,
+            hidden: false,
+            icon: '',
+            emptyFallback: 'REJECT',
+          ),
+          GroupInfo(
+            name: nested,
+            type: 'Fallback',
+            all: [raw],
+            now: raw,
+            testUrl: _testUrl,
+            hidden: true,
+            icon: '',
+            emptyFallback: 'REJECT',
+          ),
+        ],
+        nodes: [
+          NodeInfo(name: raw, type: 'Shadowsocks', provider: 'subscription'),
+        ],
+      ),
+    );
+    container.read(groupsProvider.notifier).value = groups;
+    final profile = Profile.normal(url: 'https://example.com/subscription');
+    container.read(profilesProvider.notifier).put(profile);
+    container.read(currentProfileIdProvider.notifier).value = profile.id;
+    await tester.runAsync(
+      () => container.read(importedRegionMappingProvider.future),
+    );
+
+    await pumpCards(tester, ProxyCardType.loose, proxies: groups.first.all);
+
+    expect(find.text('🇭🇰 $raw', findRichText: true), findsOneWidget);
+    expect(find.text(nested, findRichText: true), findsOneWidget);
+    expect(
+      find.text('Fallback(🇭🇰 $raw)', findRichText: true),
+      findsOneWidget,
+    );
+    expect(container.read(importedProxyDisplayNameProvider(nested)), nested);
+    final matches = container.read(
+      filterGroupsStateProvider('hk-01 shadowsocks'),
+    );
+    expect(matches.value.single.all.single.name, raw);
+    expect(matches.value.single.all.single.providerName, 'subscription');
+    await tester.tap(find.text('🇭🇰 $raw', findRichText: true));
+    expect(_RecordingProxiesAction.selected, [('group', raw)]);
+  });
+
+  test(
+    'invalid custom flag settings fall back to the built-in mapping',
+    () async {
+      await mockPreferences({'managedProfile.flags': '{broken'});
+      await container.read(importedRegionMappingProvider.future);
+
+      expect(
+        container.read(importedProxyDisplayNameProvider('HK-01')),
+        '🇭🇰 HK-01',
+      );
+    },
+  );
 
   for (final type in ProxyCardType.values) {
     testWidgets('arrow right from a ${type.name} proxy card focuses its '

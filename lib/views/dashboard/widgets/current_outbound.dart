@@ -839,8 +839,6 @@ Path _morphPath(double progress) => switch (progress) {
   _ => _startMorph.toPath(progress: progress),
 };
 
-double _morphTurn(double progress) => progress * 2 * math.pi / 9;
-
 /// A circle with a play glyph while stopped that grows the cookie-9 of a
 /// running tunnel, the way the M3 Expressive loader morphs between shapes.
 class _StartToggle extends ConsumerStatefulWidget {
@@ -881,6 +879,7 @@ class _StartToggleState extends ConsumerState<_StartToggle>
   );
   final _random = math.Random();
   Timer? _blinkTimer;
+  var _startingCore = false;
   var _allowMotion = false;
   var _hovered = false;
   var _pressed = false;
@@ -913,9 +912,6 @@ class _StartToggleState extends ConsumerState<_StartToggle>
   @override
   void didUpdateWidget(_StartToggle oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.running != widget.running) {
-      widget.running ? _controller.forward() : _controller.reverse();
-    }
     if (oldWidget.running != widget.running ||
         oldWidget.suspended != widget.suspended) {
       _syncRunningMotion();
@@ -923,13 +919,32 @@ class _StartToggleState extends ConsumerState<_StartToggle>
   }
 
   void _syncRunningMotion() {
-    if (_allowMotion && widget.running && !widget.suspended) {
-      if (!_spin.isAnimating) {
-        _spin.repeat();
-        _scheduleBlink();
+    final running = ref.read(runTimeProvider) != null;
+    if (_startingCore &&
+        (running || ref.read(coreStatusProvider) == CoreStatus.disconnected)) {
+      _startingCore = false;
+    }
+    final active = running || _startingCore;
+    if (context.disableAnimations) {
+      _controller.value = running ? 1 : 0;
+    } else if (active != _controller.isForwardOrCompleted) {
+      if (active) {
+        _controller.forward();
+      } else {
+        _controller.reverse();
       }
-    } else {
+    }
+
+    final suspended = running && ref.read(suspendProvider);
+    final spinning = _allowMotion && active && !suspended;
+    if (spinning && !_spin.isAnimating) {
+      _spin.repeat();
+    } else if (!spinning && _spin.isAnimating) {
       _spin.stop();
+    }
+    if (_allowMotion && running && !suspended) {
+      if (_blinkTimer == null) _scheduleBlink();
+    } else if (_blinkTimer != null) {
       _blinkTimer?.cancel();
       _blinkTimer = null;
       _blink.reset();
@@ -957,11 +972,26 @@ class _StartToggleState extends ConsumerState<_StartToggle>
   }
 
   void _toggle() {
+    // A Core restart can precede the optimistic running update.
+    if (!ref.read(isStartProvider) &&
+        ref.read(coreStatusProvider) == CoreStatus.disconnected) {
+      _startingCore = true;
+    }
     ref.read(commonActionProvider.notifier).toggleRunning();
+    _syncRunningMotion();
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(coreStatusProvider, (_, status) {
+      if (_startingCore && status == CoreStatus.disconnected) {
+        _syncRunningMotion();
+      }
+    });
+    ref.listen(
+      runTimeProvider.select((value) => value != null),
+      (_, _) => _syncRunningMotion(),
+    );
     final colorScheme = context.colorScheme;
     final appLocalizations = context.appLocalizations;
     final glass = LiquidGlassScope.of(context);
@@ -993,7 +1023,7 @@ class _StartToggleState extends ConsumerState<_StartToggle>
                 animation: _shapeMotion,
                 builder: (_, child) {
                   final progress = _progress.value;
-                  final turn = _morphTurn(progress) + _spin.value * 2 * math.pi;
+                  final turn = _spin.value * 2 * math.pi;
                   final color = Color.alphaBlend(
                     ink.withValues(alpha: overlay),
                     fill,
@@ -1032,7 +1062,7 @@ class _StartToggleState extends ConsumerState<_StartToggle>
                         )
                       : TweenAnimationBuilder<double>(
                           tween: Tween(end: widget.running ? 1 : 0),
-                          duration: _morphDuration,
+                          duration: context.motionDuration(_morphDuration),
                           curve: Curves.easeOutBack,
                           builder: (_, progress, _) => AnimatedBuilder(
                             animation: _blink,

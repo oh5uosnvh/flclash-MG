@@ -189,6 +189,7 @@ jobs:
             test/providers/managed_proxy_deletion_test.dart \
             test/providers/proxies_action_test.dart \
             test/views/dashboard/current_outbound_test.dart \
+            test/views/dashboard/proxy_groups_card_test.dart \
             test/views/general_config_test.dart \
             test/views/managed_templates_test.dart \
             test/views/profiles_tools_test.dart \

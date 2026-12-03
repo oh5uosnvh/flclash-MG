@@ -12,9 +12,10 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../helpers/host_scaffold.dart';
+import '../../helpers/preferences.dart';
 import '../../helpers/test_app.dart';
 import '../../helpers/test_profiles.dart';
-import '../../helpers/host_scaffold.dart';
 
 const _testUrl = 'https://test.example/generate_204';
 
@@ -28,9 +29,11 @@ Group _group(String name, List<String> proxies, {String? now}) => Group(
 );
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late ProviderContainer container;
 
-  setUp(() {
+  setUp(() async {
+    await mockPreferences();
     container = ProviderContainer(
       overrides: [
         profilesProvider.overrideWith(
@@ -52,6 +55,7 @@ void main() {
     container
         .read(proxiesStyleSettingProvider.notifier)
         .update((state) => state.copyWith(type: ProxiesType.tab));
+    await container.read(importedRegionMappingProvider.future);
   });
 
   tearDown(() => container.dispose());
@@ -132,12 +136,12 @@ void main() {
     );
 
     expect(find.text('2 groups', findRichText: true), findsOneWidget);
-    expect(name('HK-01'), findsNothing);
+    expect(name('🇭🇰 HK-01'), findsNothing);
     expect(tester.takeException(), isNull);
 
     await tester.tap(find.byTooltip('Proxy group'));
     await tester.pumpAndSettle();
-    expect(inSheet(name('SG-01')), findsOneWidget);
+    expect(inSheet(name('🇸🇬 SG-01')), findsOneWidget);
   });
 
   testWidgets('the phone card counts the groups as the desktop summary does', (
@@ -155,12 +159,12 @@ void main() {
 
     expect(find.text('2 groups', findRichText: true), findsOneWidget);
     expect(name('Auto'), findsNothing);
-    expect(name('HK-01'), findsNothing);
+    expect(name('🇭🇰 HK-01'), findsNothing);
     expect(tester.takeException(), isNull);
 
     await tester.tap(find.byType(ProxyGroupsSummaryCard));
     await tester.pumpAndSettle();
-    expect(inSheet(name('HK-01')), findsOneWidget);
+    expect(inSheet(name('🇭🇰 HK-01')), findsOneWidget);
   });
 
   testWidgets('a stopped Core is named instead of an empty list', (
@@ -260,10 +264,36 @@ void main() {
     await tester.tap(name('Media').first);
     await tester.pumpAndSettle();
 
-    expect(inSheet(name('JP-01')), findsOneWidget);
-    expect(inSheet(name('US-01')), findsOneWidget);
-    expect(inSheet(name('HK-01')), findsNothing);
+    expect(inSheet(name('🇯🇵 JP-01')), findsOneWidget);
+    expect(inSheet(name('🇺🇸 US-01')), findsOneWidget);
+    expect(inSheet(name('🇭🇰 HK-01')), findsNothing);
     expect(container.read(currentProfileProvider)!.currentGroupName, 'Media');
+  });
+
+  testWidgets('managed profile shows the same flag in a tile and list header', (
+    tester,
+  ) async {
+    const groupName = 'JP Selector';
+    const raw = 'HK-01';
+    final profile = container.read(currentProfileProvider)!;
+    container
+        .read(profilesProvider.notifier)
+        .put(profile.copyWith(type: ProfileType.managed, unfoldSet: {}));
+    container.read(groupsProvider.notifier).value = [
+      _group(groupName, [raw], now: raw),
+    ];
+    container
+        .read(proxiesStyleSettingProvider.notifier)
+        .update((state) => state.copyWith(type: ProxiesType.list));
+    await pumpCard(tester);
+
+    expect(name('🇭🇰 HK-01'), findsOneWidget);
+    await tester.tap(name(groupName).first);
+    await tester.pumpAndSettle();
+
+    expect(inSheet(name('🇭🇰 HK-01')), findsOneWidget);
+    expect(inSheet(name(groupName)), findsOneWidget);
+    expect(container.read(selectedProxyNameProvider(groupName)), raw);
   });
 
   testWidgets('the sheet switches groups and picks a proxy', (tester) async {
@@ -275,13 +305,13 @@ void main() {
 
     await tester.tap(find.byType(ProxyGroupsSummaryCard));
     await tester.pumpAndSettle();
-    expect(inSheet(name('HK-01')), findsOneWidget);
+    expect(inSheet(name('🇭🇰 HK-01')), findsOneWidget);
 
     await tester.tap(inSheet(name('Media')).first);
     await tester.pumpAndSettle();
-    expect(inSheet(name('HK-01')), findsNothing);
+    expect(inSheet(name('🇭🇰 HK-01')), findsNothing);
 
-    await tester.tap(inSheet(name('US-01')));
+    await tester.tap(inSheet(name('🇺🇸 US-01')));
     await tester.pump();
 
     expect(container.read(currentProfileProvider)!.selectedMap, {
@@ -301,7 +331,7 @@ void main() {
 
     await tester.tap(name('Auto').first);
     await tester.pumpAndSettle();
-    expect(inSheet(name('SG-01')), findsOneWidget);
+    expect(inSheet(name('🇸🇬 SG-01')), findsOneWidget);
 
     container.read(query.notifier).value = 'SG';
     Navigator.of(tester.element(find.byType(ProxiesView))).pop();

@@ -138,6 +138,9 @@ extension ProfilesExt on List<Profile> {
 extension ProfileExtension on Profile {
   bool get isManaged => type == ProfileType.managed;
 
+  bool get canEditProxyNodes =>
+      url.trim().isEmpty && (isManaged || type == ProfileType.file);
+
   bool get realAutoUpdate => type == ProfileType.url && autoUpdate;
 
   String get realLabel => label.takeFirstValid([defaultLabel]);

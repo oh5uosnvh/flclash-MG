@@ -325,8 +325,8 @@ void main() {
         await tester.pumpAndSettle();
 
         // Each sample is a fresh delta, including the first timed frame. No
-        // further pointer events occur in any phase. At 1000 logical px/s the
-        // 16 ms and 8 ms frames must move 16 px and 8 px respectively.
+        // further pointer events occur in any phase. At 1000 dp/s the
+        // 16 ms and 8 ms frames must move 16 dp and 8 dp respectively.
         List<Matcher> atSpeed(int direction) => [
           for (final frame in _sortFrames)
             closeTo(direction * frame.inMicroseconds / 1000, 0.01),

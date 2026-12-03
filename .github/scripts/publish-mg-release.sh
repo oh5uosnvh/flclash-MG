@@ -98,7 +98,14 @@ for asset in "${assets[@]}"; do
     '{name: $name, digest: $digest, state: "uploaded"}'
 done > "$stage/expected-assets.jsonl"
 
-if [[ $tag == v0.9.5-rs.mg.3 ]]; then
+if [[ $tag == v0.9.5-rs.mg.4 ]]; then
+  cat > "$stage/release-notes.md" <<'NOTES'
+- 订阅配置隐藏节点导入、删除超时代理和清空全部代理入口。本地文件及新建配置保留这些操作。
+- 各配置的节点按内置旗帜映射补全缺失的 Emoji，已有旗帜和原始节点名保持原样。
+- 仪表盘启动按钮点击后立即顺时针匀速转动，去除启动时的短暂加速。
+- 提供 Android ARM64 正式签名 APK、Windows x64 便携 ZIP 和 SHA256SUMS。
+NOTES
+elif [[ $tag == v0.9.5-rs.mg.3 ]]; then
   cat > "$stage/release-notes.md" <<'NOTES'
 - 配置排序：长按拖动手柄，手指到达列表上缘或下缘时立即以相同的最高速度滚动，无需拖出弹窗。
 - 配置页新增归类预览和正则搜索，排序弹窗关闭时顶栏按钮保持可见。
