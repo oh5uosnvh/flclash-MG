@@ -50,6 +50,9 @@ class _ProxiesListViewState extends ConsumerState<ProxiesListView> {
     final tempUnfoldSet = Set<String>.from(ref.read(unfoldSetProvider));
     if (!tempUnfoldSet.remove(groupName)) {
       tempUnfoldSet.add(groupName);
+      ref
+          .read(proxiesActionProvider.notifier)
+          .updateCurrentGroupName(groupName);
     }
     ref
         .read(proxiesActionProvider.notifier)

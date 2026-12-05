@@ -143,9 +143,11 @@ class ProxyCard extends ConsumerWidget {
     final measure = globalState.measure;
     final bulk = ProxyBulkSelection.maybeOf(context);
     final selecting = bulk?.group != null;
-    final selectable = bulk?.enabled == true && isBulkRemovableProxy(proxy);
+    final profileId = bulk?.profileId;
+    final removable = isBulkRemovableProxy(proxy);
     final canToggle =
-        selectable &&
+        profileId != null &&
+        removable &&
         bulk!.group == groupName &&
         bulk.available.contains(proxy.name);
     final marked = canToggle && bulk.selected.contains(proxy.name);
@@ -153,6 +155,7 @@ class ProxyCard extends ConsumerWidget {
     final delayText = _DelayText(
       proxy: proxy,
       testUrl: testUrl,
+      groupName: groupName,
       alignment: isLoose ? Alignment.centerLeft : Alignment.centerRight,
     );
     final displayName = GroupTypeExtension.getGroupType(proxy.type) == null
@@ -225,8 +228,8 @@ class ProxyCard extends ConsumerWidget {
                     proxy,
                     isCustomProfile: isCustomProfile,
                   ),
-                  onMultiSelect: selectable
-                      ? () => bulk!.onStart(groupName)
+                  onMultiSelect: profileId != null && removable
+                      ? () => bulk!.onStart(profileId, groupName)
                       : null,
                 ),
           child: Card(
@@ -301,11 +304,13 @@ class _DelayText extends ConsumerStatefulWidget {
   const _DelayText({
     required this.proxy,
     required this.testUrl,
+    required this.groupName,
     required this.alignment,
   });
 
   final Proxy proxy;
   final String? testUrl;
+  final String groupName;
   final Alignment alignment;
 
   @override
@@ -342,7 +347,7 @@ class _DelayTextState extends ConsumerState<_DelayText> {
   void _handleTestCurrentDelay() {
     ref
         .read(proxiesActionProvider.notifier)
-        .proxyDelayTest(widget.proxy, widget.testUrl);
+        .proxyDelayTestInGroup(widget.proxy, widget.testUrl, widget.groupName);
   }
 
   Widget _withFocusRing(BuildContext context, Widget child) {

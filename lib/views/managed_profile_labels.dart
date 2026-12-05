@@ -13,14 +13,19 @@ class ManagedProfileLabels {
   String get regions => _zh ? '地区映射' : 'Region mapping';
   String get flags => _zh ? '旗帜映射' : 'Flag mapping';
   String get sort => _zh ? '自定义排序' : 'Custom sort order';
+  String get custom => _zh ? '自定义' : 'Custom';
+  String get customSort => _zh ? '自定义排列' : 'Custom sort';
+  String get customFilter => _zh ? '自定义过滤' : 'Custom filter';
+  String get filterInstructions => _zh
+      ? '每行一个关键词，按原文匹配，不区分大小写。'
+      : 'Enter one literal keyword per line. Matching ignores case.';
+  String get clearDraft => _zh ? '清空草稿' : 'Clear draft';
+  String get filterSaveFailed =>
+      _zh ? '无法保存过滤关键词。' : 'Could not save the filter keywords.';
   String get conversionScript => _zh ? '转换脚本' : 'Conversion script';
-  String get chooseScript =>
-      _zh ? '导入 JavaScript 文件' : 'Import JavaScript file';
-  String get resetScript => _zh ? '载入内置脚本' : 'Restore built-in script';
   String get scriptSaveFailed => _zh
       ? '脚本未保存。请检查 JavaScript 和 main 函数的输出。'
       : 'Script not saved. Check the JavaScript and the output from main.';
-  String get chooseYaml => _zh ? '选择 YAML 文件' : 'Choose YAML file';
   String get yamlOnly =>
       _zh ? '请选择 .yaml 或 .yml 文件。' : 'Choose a .yaml or .yml file.';
   String get settingsReadFailed =>
@@ -55,10 +60,10 @@ class ManagedProfileLabels {
   String confirmDeleteTimeouts(String group, int count) => _zh
       ? '删除「$group」分组中超时的 $count 个代理？'
       : 'Delete $count timed-out proxies from “$group”?';
-  String get clearAll => _zh ? '清空全部代理' : 'Clear all proxies';
-  String confirmClearAll(String profile, int count) => _zh
-      ? '删除「$profile」配置中全部 $count 个可删除的代理？'
-      : 'Delete all $count removable proxies in “$profile”?';
+  String get clearAll => _zh ? '清空当前分组代理' : 'Clear current group';
+  String confirmClearAll(String group, int count) => _zh
+      ? '删除「$group」分组中全部 $count 个可删除的代理？'
+      : 'Delete all $count removable proxies in “$group”?';
   String get noProxiesToDelete => _zh ? '没有可删除的代理。' : 'No proxies to delete.';
   String get multiSelect => _zh ? '多选' : 'Multi-select';
   String get cancelSelection => _zh ? '退出多选' : 'Cancel selection';

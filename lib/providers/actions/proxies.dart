@@ -12,7 +12,11 @@ class _DelayTestTarget {
   final String key;
 }
 
-typedef _DelayTestBatch = ({List<Proxy> proxies, String? testUrl});
+typedef _DelayTestBatch = ({
+  List<Proxy> proxies,
+  String? testUrl,
+  String? groupName,
+});
 
 class _DelayTestJob {
   _DelayTestJob(Iterable<String> keys, this.timeout, this.concurrency)
@@ -53,6 +57,7 @@ class ProxiesAction extends _$ProxiesAction {
   final List<String> _bufferedFinishes = [];
 
   Timer? _delayFlushTimer;
+  int _delayGeneration = 0;
 
   final Map<String, String> _pendingSelectedRollback = {};
 
@@ -67,6 +72,7 @@ class ProxiesAction extends _$ProxiesAction {
   }
 
   void cancelDelayTests() {
+    _delayGeneration++;
     for (final job in _delayTestJobs) {
       job.cancel();
     }
@@ -106,6 +112,7 @@ class ProxiesAction extends _$ProxiesAction {
   }
 
   void changeProxyDebounce(String groupName, String proxyName) {
+    if (!_policyAllowsSelection(groupName, proxyName)) return;
     _pendingSelectedRollback.putIfAbsent(
       groupName,
       () => _currentSelectedName(groupName),
@@ -124,6 +131,22 @@ class ProxiesAction extends _$ProxiesAction {
 
   String _currentSelectedName(String groupName) {
     return ref.read(currentProfileProvider)?.selectedMap[groupName] ?? '';
+  }
+
+  bool _policyAllowsSelection(String groupName, String name) {
+    if (name.isEmpty || reservedCustomProxyNames.contains(name)) return true;
+    final groups = ref.read(groupsProvider);
+    if (groups.getGroup(name) != null) return true;
+    if (ref.read(proxyKeywordFilterProvider).value?.matches(name) == true) {
+      return false;
+    }
+    final id = ref.read(currentProfileIdProvider);
+    return id == null ||
+        !(ref
+                .read(proxyGroupRemovalsProvider(id))
+                .value?[groupName]
+                ?.contains(name) ??
+            false);
   }
 
   Future<void> updateGroups() async {
@@ -197,6 +220,10 @@ class ProxiesAction extends _$ProxiesAction {
     final rollbackName =
         _pendingSelectedRollback.remove(groupName) ??
         _currentSelectedName(groupName);
+    if (!_policyAllowsSelection(groupName, proxyName)) {
+      profilesAction.updateCurrentSelectedMap(groupName, rollbackName);
+      return;
+    }
     profilesAction.updateCurrentSelectedMap(groupName, proxyName);
     final sync = ref.read(coreStateSyncProvider);
     final bool changed;
@@ -324,18 +351,30 @@ class ProxiesAction extends _$ProxiesAction {
 
   Future<void> proxyDelayTest(Proxy proxy, [String? testUrl]) {
     return _runDelayTests([
-      (proxies: [proxy], testUrl: testUrl),
+      (proxies: [proxy], testUrl: testUrl, groupName: null),
     ]);
   }
 
+  Future<void> proxyDelayTestInGroup(
+    Proxy proxy,
+    String? testUrl,
+    String groupName,
+  ) {
+    if (!_policyAllowsSelection(groupName, proxy.name)) return Future.value();
+    return proxyDelayTest(proxy, testUrl);
+  }
+
   Future<void> delayTest(List<Proxy> proxies, [String? testUrl]) async {
-    await _runDelayTests([(proxies: proxies, testUrl: testUrl)]);
+    await _runDelayTests([
+      (proxies: proxies, testUrl: testUrl, groupName: null),
+    ]);
     ref.read(sortNumProvider.notifier).add();
   }
 
   Future<void> delayTestGroups(List<Group> groups) async {
     await _runDelayTests([
-      for (final group in groups) (proxies: group.all, testUrl: group.testUrl),
+      for (final group in groups)
+        (proxies: group.all, testUrl: group.testUrl, groupName: group.name),
     ]);
     ref.read(sortNumProvider.notifier).add();
   }
@@ -344,7 +383,7 @@ class ProxiesAction extends _$ProxiesAction {
     String groupName, {
     bool matchSearch = true,
   }) async {
-    final group = ref.read(groupsProvider).getGroup(groupName);
+    final group = ref.read(policyGroupsProvider).getGroup(groupName);
     if (group == null) {
       return;
     }
@@ -356,33 +395,51 @@ class ProxiesAction extends _$ProxiesAction {
       final query = SearchQuery(
         matchSearch ? ref.read(queryProvider(QueryTag.proxies)) : '',
       );
-      await delayTest(
-        group.all.whereMatches(query, (proxy) => proxy.searchFields).toList(),
-        group.testUrl,
-      );
+      await _runDelayTests([
+        (
+          proxies: group.all
+              .whereMatches(query, (proxy) => proxy.searchFields)
+              .toList(),
+          testUrl: group.testUrl,
+          groupName: groupName,
+        ),
+      ]);
+      ref.read(sortNumProvider.notifier).add();
     } finally {
       testing.stop(groupName);
     }
   }
 
-  List<_DelayTestTarget> _resolveDelayTestTargets(
+  Future<List<_DelayTestTarget>> _resolveDelayTestTargets(
     List<_DelayTestBatch> batches,
-  ) {
-    final groups = ref.read(groupsProvider);
+  ) async {
+    final profileId = ref.read(currentProfileIdProvider);
+    final fallbackUrls = [
+      for (final batch in batches) ref.read(realTestUrlProvider(batch.testUrl)),
+    ];
+    final filter = await ref.read(proxyKeywordFilterProvider.future);
+    final removed = profileId == null
+        ? const <String, Set<String>>{}
+        : await ref.read(proxyGroupRemovalsProvider(profileId).future);
+    if (profileId != ref.read(currentProfileIdProvider)) return [];
+    final groups = ref.read(policyGroupsProvider);
     final selectedMap = ref.read(
       currentProfileProvider.select((state) => state?.selectedMap ?? {}),
     );
     final seen = <String>{};
     final targets = <_DelayTestTarget>[];
-    for (final batch in batches) {
-      final fallbackTestUrl = ref.read(realTestUrlProvider(batch.testUrl));
+    for (final (index, batch) in batches.indexed) {
+      final fallbackTestUrl = fallbackUrls[index];
       for (final proxy in batch.proxies) {
+        if (removed[batch.groupName]?.contains(proxy.name) ?? false) continue;
         final state = computeRealSelectedProxyState(
           proxy.name,
           groups: groups,
           selectedMap: selectedMap,
         );
-        if (state.proxyName.isEmpty) {
+        if (state.proxyName.isEmpty ||
+            (!reservedCustomProxyNames.contains(state.proxyName) &&
+                filter.matches(state.proxyName))) {
           continue;
         }
         final currentTestUrl = state.testUrl.takeFirstValid([fallbackTestUrl]);
@@ -403,8 +460,9 @@ class ProxiesAction extends _$ProxiesAction {
   }
 
   Future<void> _runDelayTests(List<_DelayTestBatch> batches) async {
-    final targets = _resolveDelayTestTargets(batches);
-    if (targets.isEmpty) {
+    final generation = _delayGeneration;
+    final targets = await _resolveDelayTestTargets(batches);
+    if (targets.isEmpty || generation != _delayGeneration) {
       return;
     }
     final pending = ref.read(pendingDelayTestsProvider.notifier);

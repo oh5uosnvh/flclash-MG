@@ -13,10 +13,12 @@ ManagedProfileSettings _managedSettings(Map<String, String> values) =>
       regionAliasesYaml: values['regions']!,
       regionFlagsYaml: values['flags']!,
       regionSortOrderYaml: values['sort']!,
+      sortRegions: false,
     );
 
 extension ManagedProfilesAction on ProfilesAction {
   Future<String> readManagedSetting(String key) async {
+    if (key == 'filter') return await preferences.getManagedSetting(key) ?? '';
     if (key == 'script') {
       final custom = await preferences.getManagedSetting(
         'conversionJavaScript',
@@ -42,6 +44,21 @@ extension ManagedProfilesAction on ProfilesAction {
     String key,
     String text,
   ) => _managedWrites.run(() async {
+    if (key == 'filter') {
+      _requireManagedSize(text);
+      if (ProxyNameFilter(
+            text,
+          ).keywords.fold<int>(0, (n, word) => n + word.length + 1) >
+          16000) {
+        throw const FormatException('The proxy filter is too long.');
+      }
+      await _writeProxyPolicySetting(
+        key,
+        text,
+        reapply: await preferences.getManagedSetting('filterEnabled') == 'true',
+      );
+      return;
+    }
     if (key == 'script') {
       final resetting = text.trim().isEmpty;
       final value = resetting
@@ -72,6 +89,7 @@ extension ManagedProfilesAction on ProfilesAction {
     if (key == 'regions' || key == 'flags') {
       _managedRef.invalidate(importedRegionMappingProvider);
     }
+    if (key == 'sort') _managedRef.invalidate(customProxyRanksProvider);
   });
 
   Future<int> createManagedProfile(String label) =>

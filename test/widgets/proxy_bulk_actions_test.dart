@@ -25,22 +25,22 @@ const _first = 'First relay';
 const _second = 'Second relay';
 const _outside = 'Outside relay';
 const _protected = 'Protected relay';
+const _builtIns = 'Built-ins only';
 const _testUrl = 'https://example.com/generate_204';
 const _multiSelect = 'Multi-select';
 const _cancelSelection = 'Cancel selection';
 const _deleteSelected = 'Delete selected proxies';
 const _deleteTimeouts = 'Delete timed-out proxies';
-const _clearAll = 'Clear all proxies';
+const _clearGroup = 'Clear current group';
 const _importClipboard = 'Import from clipboard';
 const _importFile = 'Import from file';
-const _owned = {_live, _first, _second, _outside};
-const _timedOut = {_first, _second, _outside};
+const _members = {_live, _first, _second};
+const _timedOut = {_first, _second};
 
 class _RecordingProfilesAction extends ProfilesAction {
-  final namePreviews = <int>[];
-  final proxyDeletes = <(int, Set<String>, bool)>[];
-  final timeoutPreviews = <(int, Set<String>?, String?)>[];
-  final timeoutDeletes = <(int, Set<String>, Set<String>?, String?)>[];
+  final namePreviews = <(int, String)>[];
+  final timeoutPreviews = <(int, String)>[];
+  final deletes = <(int, String, Set<String>, bool, bool)>[];
   final imports = <(int, String)>[];
 
   @override
@@ -53,45 +53,37 @@ class _RecordingProfilesAction extends ProfilesAction {
   }
 
   @override
-  Future<Set<String>> previewManagedProxyNames(int id) async {
-    namePreviews.add(id);
-    return _owned.toSet();
+  Future<Set<String>> previewGroupProxyNames(int id, String groupName) async {
+    namePreviews.add((id, groupName));
+    return switch (groupName) {
+      _group => _members,
+      _otherGroup => {_outside},
+      _ => {},
+    };
   }
 
   @override
-  Future<void> deleteManagedProxies(
+  Future<void> deleteGroupProxies(
     int id,
+    String groupName,
     Set<String> confirmed, {
     bool requireAll = false,
+    bool timeoutsOnly = false,
   }) async {
-    proxyDeletes.add((id, confirmed.toSet(), requireAll));
+    deletes.add((id, groupName, confirmed.toSet(), requireAll, timeoutsOnly));
   }
 
   @override
-  Future<Set<String>> previewManagedTimeouts(
-    int id, {
-    Set<String>? groupMembers,
-    String? groupTestUrl,
-  }) async {
-    timeoutPreviews.add((id, groupMembers?.toSet(), groupTestUrl));
-    return groupMembers == null
-        ? _timedOut.toSet()
-        : _timedOut.intersection(groupMembers);
-  }
-
-  @override
-  Future<void> deleteManagedTimeouts(
+  Future<Set<String>> previewGroupProxyTimeouts(
     int id,
-    Set<String> confirmed, {
-    Set<String>? groupMembers,
-    String? groupTestUrl,
-  }) async {
-    timeoutDeletes.add((
-      id,
-      confirmed.toSet(),
-      groupMembers?.toSet(),
-      groupTestUrl,
-    ));
+    String groupName,
+  ) async {
+    timeoutPreviews.add((id, groupName));
+    return switch (groupName) {
+      _group => _timedOut,
+      _otherGroup => {_outside},
+      _ => {},
+    };
   }
 }
 
@@ -110,6 +102,7 @@ _pumpProxies(
   ProfileType type = ProfileType.managed,
   String url = '',
   String currentGroup = _group,
+  ProxiesType layout = ProxiesType.tab,
   bool hideTimeouts = false,
   String query = '',
 }) async {
@@ -139,10 +132,8 @@ _pumpProxies(
       proxiesActionProvider.overrideWith(() => proxies),
       importedRegionMappingProvider.overrideWith((_) async => null),
       proxiesStyleSettingProvider.overrideWithBuild(
-        (_, _) => ProxiesStyleProps(
-          type: ProxiesType.tab,
-          hideTimeoutProxies: hideTimeouts,
-        ),
+        (_, _) =>
+            ProxiesStyleProps(type: layout, hideTimeoutProxies: hideTimeouts),
       ),
       groupsProvider.overrideWithBuild(
         (_, _) => const [
@@ -151,7 +142,10 @@ _pumpProxies(
             type: GroupType.Selector,
             hidden: false,
             testUrl: 'https://example.net/generate_204',
-            all: [Proxy(name: _outside, type: 'Shadowsocks')],
+            all: [
+              Proxy(name: _outside, type: 'Shadowsocks'),
+              Proxy(name: _first, type: 'Shadowsocks', providerName: 'Source'),
+            ],
           ),
           Group(
             name: _group,
@@ -161,12 +155,18 @@ _pumpProxies(
             testUrl: _testUrl,
             all: [
               Proxy(name: _live, type: 'Shadowsocks'),
-              Proxy(name: _first, type: 'Shadowsocks'),
+              Proxy(name: _first, type: 'Shadowsocks', providerName: 'Source'),
               Proxy(name: _second, type: 'Shadowsocks'),
               Proxy(name: _protected, type: 'Shadowsocks'),
               Proxy(name: 'DIRECT', type: 'Direct'),
               Proxy(name: _otherGroup, type: 'Selector'),
             ],
+          ),
+          Group(
+            name: _builtIns,
+            type: GroupType.Selector,
+            hidden: false,
+            all: [Proxy(name: 'DIRECT', type: 'Direct')],
           ),
         ],
       ),
@@ -232,12 +232,33 @@ Future<void> _openCardMenu(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
-void _expectDeleteConfirmation(WidgetTester tester) {
+void _expectDeleteConfirmation(WidgetTester tester, String message) {
   final dialog = find.byType(AlertDialog);
   expect(dialog, findsOneWidget);
   expect(tester.widget<AlertDialog>(dialog).destructive, isTrue);
+  final body = find.descendant(
+    of: dialog,
+    matching: find.byType(SelectableText),
+  );
+  expect(tester.widget<SelectableText>(body).textSpan!.toPlainText(), message);
   expect(_inDialog('Cancel').hitTestable(), findsOneWidget);
   expect(_inDialog('Delete').hitTestable(), findsOneWidget);
+}
+
+void _expectGroupDelete(
+  _RecordingProfilesAction profiles,
+  String group,
+  Set<String> names, {
+  bool requireAll = false,
+  bool timeoutsOnly = false,
+}) {
+  expect(profiles.deletes, hasLength(1));
+  final (id, groupName, confirmed, all, timeouts) = profiles.deletes.single;
+  expect(
+    (id, groupName, all, timeouts),
+    (_profileId, group, requireAll, timeoutsOnly),
+  );
+  expect(confirmed, names);
 }
 
 void main() {
@@ -307,11 +328,14 @@ void main() {
     expect(proxies.changes, isEmpty);
 
     await _tap(tester, trash);
-    _expectDeleteConfirmation(tester);
-    expect(profiles.proxyDeletes, isEmpty);
+    _expectDeleteConfirmation(
+      tester,
+      'Delete 2 selected proxies from “$_group”?',
+    );
+    expect(profiles.deletes, isEmpty);
     await _tap(tester, _inDialog('Cancel'));
     expect(find.byType(AlertDialog), findsNothing);
-    expect(profiles.proxyDeletes, isEmpty);
+    expect(profiles.deletes, isEmpty);
     expect(_badge(_live), findsOneWidget);
     expect(_badge(_second), findsOneWidget);
 
@@ -320,7 +344,7 @@ void main() {
     expect(trash, findsNothing);
     expect(_badge(_live), findsOneWidget);
     expect(_badge(_second), findsNothing);
-    expect(profiles.proxyDeletes, isEmpty);
+    expect(profiles.deletes, isEmpty);
 
     await _openCardMenu(tester);
     await _tap(tester, _inMenu(_multiSelect));
@@ -330,14 +354,13 @@ void main() {
     await _tap(tester, _proxyName(_second));
     await _tap(tester, _proxyName(_live));
     await _tap(tester, trash);
-    _expectDeleteConfirmation(tester);
-    expect(profiles.proxyDeletes, isEmpty);
+    _expectDeleteConfirmation(
+      tester,
+      'Delete 2 selected proxies from “$_group”?',
+    );
+    expect(profiles.deletes, isEmpty);
     await _tap(tester, _inDialog('Delete'));
-    expect(profiles.proxyDeletes, hasLength(1));
-    final (id, names, requireAll) = profiles.proxyDeletes.single;
-    expect(id, _profileId);
-    expect(names, {_first, _second});
-    expect(requireAll, isFalse);
+    _expectGroupDelete(profiles, _group, {_first, _second});
     expect(proxies.changes, isEmpty);
   });
 
@@ -363,16 +386,16 @@ void main() {
     expect(trash, findsOneWidget);
     expect(tester.getCenter(trash).dx, lessThan(tester.getCenter(field).dx));
     await _tap(tester, trash);
-    _expectDeleteConfirmation(tester);
+    _expectDeleteConfirmation(
+      tester,
+      'Delete 2 selected proxies from “$_group”?',
+    );
     await _tap(tester, _inDialog('Delete'));
-    final (id, names, requireAll) = profiles.proxyDeletes.single;
-    expect(id, _profileId);
-    expect(names, {_first, _second});
-    expect(requireAll, isFalse);
+    _expectGroupDelete(profiles, _group, {_first, _second});
     expect(proxies.changes, isEmpty);
   });
 
-  testWidgets('clear all follows timeout deletion and only deletes after '
+  testWidgets('clear group follows timeout deletion and only deletes after '
       'confirmation', (tester) async {
     final (:profiles, :proxies) = await _pumpProxies(tester);
     await _openOverflow(tester);
@@ -381,30 +404,32 @@ void main() {
       (item) => item.label == _deleteTimeouts,
     );
     expect(timeoutIndex, greaterThanOrEqualTo(0));
-    expect(items[timeoutIndex + 1].label, _clearAll);
+    expect(items[timeoutIndex + 1].label, _clearGroup);
     expect(
-      tester.getCenter(_inMenu(_clearAll)).dy,
+      tester.getCenter(_inMenu(_clearGroup)).dy,
       greaterThan(tester.getCenter(_inMenu(_deleteTimeouts)).dy),
     );
 
-    await _tap(tester, _inMenu(_clearAll));
-    _expectDeleteConfirmation(tester);
-    expect(profiles.namePreviews, [_profileId]);
-    expect(profiles.proxyDeletes, isEmpty);
+    await _tap(tester, _inMenu(_clearGroup));
+    _expectDeleteConfirmation(
+      tester,
+      'Delete all 3 removable proxies in “$_group”?',
+    );
+    expect(profiles.namePreviews, [(_profileId, _group)]);
+    expect(profiles.deletes, isEmpty);
     await _tap(tester, _inDialog('Cancel'));
-    expect(profiles.proxyDeletes, isEmpty);
+    expect(profiles.deletes, isEmpty);
 
     await _openOverflow(tester);
-    await _tap(tester, _inMenu(_clearAll));
-    _expectDeleteConfirmation(tester);
-    expect(profiles.namePreviews, [_profileId, _profileId]);
-    expect(profiles.proxyDeletes, isEmpty);
+    await _tap(tester, _inMenu(_clearGroup));
+    _expectDeleteConfirmation(
+      tester,
+      'Delete all 3 removable proxies in “$_group”?',
+    );
+    expect(profiles.namePreviews, [(_profileId, _group), (_profileId, _group)]);
+    expect(profiles.deletes, isEmpty);
     await _tap(tester, _inDialog('Delete'));
-    expect(profiles.proxyDeletes, hasLength(1));
-    final (id, names, requireAll) = profiles.proxyDeletes.single;
-    expect(id, _profileId);
-    expect(names, _owned);
-    expect(requireAll, isTrue);
+    _expectGroupDelete(profiles, _group, _members, requireAll: true);
     expect(profiles.timeoutPreviews, isEmpty);
     expect(proxies.changes, isEmpty);
   });
@@ -416,7 +441,6 @@ void main() {
       hideTimeouts: true,
       query: _live,
     );
-    const members = {_live, _first, _second, _protected};
     expect(_proxyName(_live), findsOneWidget);
     expect(_proxyName(_first), findsNothing);
     expect(_proxyName(_second), findsNothing);
@@ -425,62 +449,70 @@ void main() {
     Future<void> openConfirmation() async {
       await _openOverflow(tester);
       await _tap(tester, _inMenu(_deleteTimeouts));
-      _expectDeleteConfirmation(tester);
-      final (id, previewMembers, testUrl) = profiles.timeoutPreviews.last;
-      expect(id, _profileId);
-      expect(previewMembers, members);
-      expect(testUrl, _testUrl);
-      expect(profiles.timeoutDeletes, isEmpty);
+      _expectDeleteConfirmation(
+        tester,
+        'Delete 2 timed-out proxies from “$_group”?',
+      );
+      expect(profiles.timeoutPreviews.last, (_profileId, _group));
+      expect(profiles.deletes, isEmpty);
     }
 
     await openConfirmation();
     await _tap(tester, _inDialog('Cancel'));
-    expect(profiles.timeoutDeletes, isEmpty);
+    expect(profiles.deletes, isEmpty);
     await openConfirmation();
     await _tap(tester, _inDialog('Delete'));
     expect(profiles.timeoutPreviews, hasLength(2));
-    expect(profiles.timeoutDeletes, hasLength(1));
-    final (id, names, confirmedMembers, testUrl) =
-        profiles.timeoutDeletes.single;
-    expect(id, _profileId);
-    expect(names, {_first, _second});
-    expect(confirmedMembers, members);
-    expect(testUrl, _testUrl);
-    expect(profiles.proxyDeletes, isEmpty);
+    _expectGroupDelete(profiles, _group, _timedOut, timeoutsOnly: true);
     expect(proxies.changes, isEmpty);
   });
 
   for (final type in ProfileType.values) {
-    testWidgets('$type with a subscription URL hides proxy editing', (
-      tester,
-    ) async {
-      final (:profiles, :proxies) = await _pumpProxies(
-        tester,
-        type: type,
-        url: 'https://example.invalid/subscription',
-      );
-      await _openCardMenu(tester);
-      expect(_inMenu('Select'), findsOneWidget);
-      expect(_inMenu(_multiSelect), findsNothing);
-      await _tap(tester, _inMenu('Select'));
-      await _tap(tester, _proxyName(_first));
-      expect(proxies.changes, [(_group, _live), (_group, _first)]);
+    testWidgets(
+      '$type with a subscription URL offers deletion but not imports',
+      (tester) async {
+        final (:profiles, :proxies) = await _pumpProxies(
+          tester,
+          type: type,
+          url: 'https://example.invalid/subscription',
+        );
+        await _openCardMenu(tester);
+        expect(_inMenu('Select'), findsOneWidget);
+        expect(_inMenu(_multiSelect), findsOneWidget);
+        await _tap(tester, _inMenu('Select'));
+        await _tap(tester, _proxyName(_first));
+        expect(proxies.changes, [(_group, _live), (_group, _first)]);
 
-      await _openOverflow(tester);
-      for (final label in [
-        _importClipboard,
-        _importFile,
-        _deleteTimeouts,
-        _clearAll,
-      ]) {
-        expect(_inMenu(label), findsNothing);
-      }
-      expect(profiles.namePreviews, isEmpty);
-      expect(profiles.timeoutPreviews, isEmpty);
-      expect(profiles.proxyDeletes, isEmpty);
-      expect(profiles.timeoutDeletes, isEmpty);
-      expect(profiles.imports, isEmpty);
-    });
+        await _openOverflow(tester);
+        for (final label in [_importClipboard, _importFile]) {
+          expect(_inMenu(label), findsNothing);
+        }
+        expect(_inMenu(_deleteTimeouts), findsOneWidget);
+        await _tap(tester, _inMenu(_clearGroup));
+        _expectDeleteConfirmation(
+          tester,
+          'Delete all 3 removable proxies in “$_group”?',
+        );
+        await _tap(tester, _inDialog('Cancel'));
+        expect(profiles.namePreviews, [(_profileId, _group)]);
+        expect(profiles.deletes, isEmpty);
+
+        await tester.longPress(_proxyName(_first));
+        await tester.pumpAndSettle();
+        await _tap(tester, _inMenu(_multiSelect));
+        await _tap(tester, _proxyName(_first));
+        await _tap(tester, _proxyName(_second));
+        await _tap(tester, _inBar(find.byTooltip(_deleteSelected)));
+        _expectDeleteConfirmation(
+          tester,
+          'Delete 2 selected proxies from “$_group”?',
+        );
+        await _tap(tester, _inDialog('Delete'));
+        _expectGroupDelete(profiles, _group, {_first, _second});
+        expect(proxies.changes, [(_group, _live), (_group, _first)]);
+        expect(profiles.imports, isEmpty);
+      },
+    );
   }
 
   for (final type in [ProfileType.file, ProfileType.managed]) {
@@ -510,7 +542,7 @@ void main() {
           _importClipboard,
           _importFile,
           _deleteTimeouts,
-          _clearAll,
+          _clearGroup,
         ]) {
           expect(_inMenu(label), findsOneWidget);
         }
@@ -523,16 +555,82 @@ void main() {
         await _tap(tester, _proxyName(_outside));
         expect(_badge(_outside), findsOneWidget);
         await _tap(tester, _inBar(find.byTooltip(_deleteSelected)));
-        _expectDeleteConfirmation(tester);
+        _expectDeleteConfirmation(
+          tester,
+          'Delete 1 selected proxies from “$_otherGroup”?',
+        );
         await _tap(tester, _inDialog('Delete'));
-        final (id, names, requireAll) = profiles.proxyDeletes.single;
-        expect(id, _profileId);
-        expect(names, {_outside});
-        expect(requireAll, isFalse);
+        _expectGroupDelete(profiles, _otherGroup, {_outside});
         expect(proxies.changes, isEmpty);
       },
     );
   }
+
+  testWidgets(
+    'built-ins keep their normal context actions without multi-select',
+    (tester) async {
+      final (:profiles, :proxies) = await _pumpProxies(
+        tester,
+        type: ProfileType.url,
+        url: 'https://example.invalid/subscription',
+        currentGroup: _builtIns,
+      );
+      await tester.longPress(_proxyName('DIRECT'));
+      await tester.pumpAndSettle();
+      expect(_inMenu('Select'), findsOneWidget);
+      expect(_inMenu(_multiSelect), findsNothing);
+      await _tap(tester, _inMenu('Select'));
+      expect(proxies.changes, [(_builtIns, 'DIRECT')]);
+
+      await _openOverflow(tester);
+      await _tap(tester, _inMenu(_clearGroup));
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(profiles.namePreviews, [(_profileId, _builtIns)]);
+      expect(profiles.deletes, isEmpty);
+    },
+  );
+
+  testWidgets('clear group in list mode uses the group just opened', (
+    tester,
+  ) async {
+    final (:profiles, proxies: _) = await _pumpProxies(
+      tester,
+      layout: ProxiesType.list,
+    );
+    await _tap(tester, find.text(_otherGroup, findRichText: true));
+    expect(_proxyName(_outside), findsOneWidget);
+    await _openOverflow(tester);
+    await _tap(tester, _inMenu(_clearGroup));
+    _expectDeleteConfirmation(
+      tester,
+      'Delete all 1 removable proxies in “$_otherGroup”?',
+    );
+    await _tap(tester, _inDialog('Delete'));
+    _expectGroupDelete(profiles, _otherGroup, {_outside}, requireAll: true);
+  });
+
+  testWidgets('changing profiles while a group deletion is open prevents it', (
+    tester,
+  ) async {
+    final (:profiles, proxies: _) = await _pumpProxies(tester);
+    await _openOverflow(tester);
+    await _tap(tester, _inMenu(_deleteTimeouts));
+    _expectDeleteConfirmation(
+      tester,
+      'Delete 2 timed-out proxies from “$_group”?',
+    );
+
+    const otherId = _profileId + 1;
+    final container = globalState.container;
+    container
+        .read(profilesProvider.notifier)
+        .put(const Profile(id: otherId, autoUpdateDuration: Duration.zero));
+    container.read(currentProfileIdProvider.notifier).value = otherId;
+    await tester.pumpAndSettle();
+    await _tap(tester, _inDialog('Delete'));
+    expect(profiles.timeoutPreviews, [(_profileId, _group)]);
+    expect(profiles.deletes, isEmpty);
+  });
 
   testWidgets(
     'switching to a subscription during clipboard read aborts import',

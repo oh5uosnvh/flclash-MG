@@ -5,7 +5,8 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/common/managed_conversion_runtime.dart';
-import 'package:fl_clash/features/form/form.dart';
+import 'package:fl_clash/common/managed_profile.dart';
+import 'package:fl_clash/features/form/custom_issue.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/views/managed_profile_labels.dart';
@@ -49,6 +50,7 @@ enum _ManagedSetting {
   regions,
   flags,
   sort,
+  filter,
   script;
 
   String label(ManagedProfileLabels labels) => switch (this) {
@@ -56,6 +58,7 @@ enum _ManagedSetting {
     regions => labels.regions,
     flags => labels.flags,
     sort => labels.sort,
+    filter => labels.customFilter,
     script => labels.conversionScript,
   };
 }
@@ -112,6 +115,7 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
   String? _error;
 
   bool get _isScript => widget.setting == _ManagedSetting.script;
+  bool get _isFilter => widget.setting == _ManagedSetting.filter;
 
   @override
   void initState() {
@@ -149,7 +153,9 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
       _error = null;
     });
     try {
-      final text = await pickManagedTextFile(yamlOnly: !_isScript);
+      final text = await pickManagedTextFile(
+        yamlOnly: !_isScript && !_isFilter,
+      );
       if (mounted && text != null) {
         _controller.text = text;
       }
@@ -166,7 +172,12 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
     }
   }
 
-  Future<void> _resetScript() async {
+  void _clearDraft() {
+    _controller.clear();
+    setState(() => _error = null);
+  }
+
+  Future<void> _resetDraft() async {
     if (_busy) return;
     final labels = ManagedProfileLabels(context);
     setState(() {
@@ -174,7 +185,16 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
       _error = null;
     });
     try {
-      final text = await rootBundle.loadString(managedConversionAsset);
+      final text = switch (widget.setting) {
+        _ManagedSetting.template => defaultManagedProfileTemplateYaml,
+        _ManagedSetting.regions => defaultManagedProfileRegionAliasesYaml,
+        _ManagedSetting.flags => defaultManagedProfileRegionFlagsYaml,
+        _ManagedSetting.sort => defaultManagedProfileRegionSortOrderYaml,
+        _ManagedSetting.filter => '',
+        _ManagedSetting.script => await rootBundle.loadString(
+          managedConversionAsset,
+        ),
+      };
       if (mounted) _controller.text = text;
     } catch (_) {
       if (mounted) _error = labels.settingsReadFailed;
@@ -197,68 +217,136 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
       if (mounted && route?.isCurrent == true) Navigator.of(context).pop();
     } catch (_) {
       if (mounted) {
-        _error = _isScript
-            ? labels.scriptSaveFailed
-            : labels.settingsSaveFailed;
+        _error = switch (widget.setting) {
+          _ManagedSetting.script => labels.scriptSaveFailed,
+          _ManagedSetting.filter => labels.filterSaveFailed,
+          _ => labels.settingsSaveFailed,
+        };
       }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
+  PreferredSizeWidget _buildEditorBar(
+    BuildContext context,
+    ManagedProfileLabels labels,
+  ) {
+    final localizations = context.appLocalizations;
+    final enabled = _loaded && !_busy;
+    return PreferredSize(
+      preferredSize: const Size.fromHeight(sheetToolbarHeight),
+      child: SizedBox(
+        height: sheetToolbarHeight,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Row(
+            children: [
+              IconButton(
+                tooltip: localizations.close,
+                onPressed:
+                    SheetProvider.of(context)?.onClose ??
+                    () => context.safeNestedPop(),
+                icon: const GlyphIcon(AppGlyphs.close),
+              ),
+              IconButton(
+                tooltip: labels.clearDraft,
+                onPressed: enabled ? _clearDraft : null,
+                icon: GlyphIcon(
+                  AppGlyphs.delete,
+                  color: enabled ? context.colorScheme.error : null,
+                ),
+              ),
+              Expanded(
+                child: Text(
+                  widget.setting.label(labels),
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTextStyle.headline.of(context),
+                ),
+              ),
+              PopupAnchor(
+                placement: PopupPlacement.belowPoint,
+                bare: true,
+                targetBuilder: (open) => IconButton(
+                  tooltip: localizations.settings,
+                  onPressed: enabled ? open : null,
+                  icon: const GlyphIcon(AppGlyphs.settings),
+                ),
+                popupBuilder: (_) => PopupMenu(
+                  items: [
+                    PopupMenuItem(
+                      label: localizations.reset,
+                      onPressed: () => unawaited(_resetDraft()),
+                    ),
+                    PopupMenuItem(
+                      label: localizations.upload,
+                      onPressed: () => unawaited(_pickFile()),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: localizations.save,
+                onPressed: enabled ? () => unawaited(_save()) : null,
+                icon: _loaded && _busy
+                    ? const ActivityIndicator(size: 24)
+                    : const GlyphIcon(AppGlyphs.check),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final labels = ManagedProfileLabels(context);
-    final title = widget.setting.label(labels);
-    if (!_loaded) {
-      return Scaffold(
-        title: title,
-        header: const SizedBox(height: 8),
-        body: Center(
-          child: _busy
-              ? const ActivityIndicator()
-              : Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(_error ?? labels.settingsReadFailed),
+    return PrismScaffold(
+      bar: _buildEditorBar(context, labels),
+      headerBuilder: (_) => const SizedBox(height: 8),
+      body: _loaded
+          ? Builder(
+              builder: (context) => ListView(
+                shrinkWrap: true,
+                padding: context.listInsets.page().copyWith(
+                  top: 0,
+                  bottom: 20 + context.bottomInset,
                 ),
-        ),
-      );
-    }
-    return FormPage(
-      title: title,
-      reserveHeaderSpace: true,
-      saving: _busy,
-      onSave: () => unawaited(_save()),
-      error: _error,
-      actions: [
-        if (_isScript)
-          IconButtonData(
-            glyph: AppGlyphs.reset,
-            tooltip: labels.resetScript,
-            onPressed: _busy ? null : () => unawaited(_resetScript()),
-          ),
-        IconButtonData(
-          glyph: AppGlyphs.importFile,
-          tooltip: _isScript ? labels.chooseScript : labels.chooseYaml,
-          onPressed: _busy ? null : () => unawaited(_pickFile()),
-        ),
-      ],
-      children: [
-        TextField(
-          controller: _controller,
-          keyboardType: TextInputType.multiline,
-          minLines: 14,
-          maxLines: null,
-          readOnly: _busy,
-          autocorrect: false,
-          smartDashesType: SmartDashesType.disabled,
-          smartQuotesType: SmartQuotesType.disabled,
-          enableIMEPersonalizedLearning: false,
-          decoration: InputDecoration(
-            hintText: _isScript ? 'JavaScript' : 'YAML',
-          ),
-        ),
-      ],
+                children: [
+                  ErrorBanner(message: _error),
+                  TextField(
+                    controller: _controller,
+                    keyboardType: TextInputType.multiline,
+                    minLines: 14,
+                    maxLines: null,
+                    readOnly: _busy,
+                    autocorrect: false,
+                    smartDashesType: SmartDashesType.disabled,
+                    smartQuotesType: SmartQuotesType.disabled,
+                    enableIMEPersonalizedLearning: false,
+                    decoration: InputDecoration(
+                      hintText: switch (widget.setting) {
+                        _ManagedSetting.script => 'JavaScript',
+                        _ManagedSetting.filter => null,
+                        _ => 'YAML',
+                      },
+                      helperText: _isFilter ? labels.filterInstructions : null,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          : Center(
+              child: _busy
+                  ? const ActivityIndicator()
+                  : Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text(_error ?? labels.settingsReadFailed),
+                    ),
+            ),
     );
   }
 }

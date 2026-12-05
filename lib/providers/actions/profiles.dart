@@ -10,6 +10,28 @@ class ProfilesAction extends _$ProfilesAction {
   @override
   void build() {}
 
+  Future<Set<String>> previewGroupProxyNames(int profileId, String groupName) =>
+      _previewGroupProxies(profileId, groupName);
+
+  Future<Set<String>> previewGroupProxyTimeouts(
+    int profileId,
+    String groupName,
+  ) => _previewGroupProxies(profileId, groupName, timeoutsOnly: true);
+
+  Future<void> deleteGroupProxies(
+    int profileId,
+    String groupName,
+    Set<String> confirmed, {
+    bool requireAll = false,
+    bool timeoutsOnly = false,
+  }) => _deleteGroupProxies(
+    profileId,
+    groupName,
+    Set.unmodifiable(confirmed),
+    requireAll: requireAll,
+    timeoutsOnly: timeoutsOnly,
+  );
+
   Future<({int imported, int skipped})> importManagedNodes(
     int profileId,
     String text,

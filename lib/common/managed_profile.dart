@@ -13,18 +13,32 @@ export 'package:fl_clash/common/managed_template_defaults.dart'
 
 typedef ManagedProfileConfig = Map<String, Object?>;
 
+Map<String, int> managedRegionRanks(String text) {
+  final order = _strings(_load(text, 'region sort order'), 'region sort order');
+  final ranks = <String, int>{};
+  for (final region in order) {
+    if (ranks.containsKey(region)) {
+      throw const FormatException('Sort order must list distinct regions.');
+    }
+    ranks[region] = ranks.length;
+  }
+  return ranks;
+}
+
 final class ManagedProfileSettings {
   const ManagedProfileSettings({
     this.templateYaml = defaultManagedProfileTemplateYaml,
     this.regionAliasesYaml = defaultManagedProfileRegionAliasesYaml,
     this.regionFlagsYaml = defaultManagedProfileRegionFlagsYaml,
     this.regionSortOrderYaml = defaultManagedProfileRegionSortOrderYaml,
+    this.sortRegions = true,
   });
 
   final String templateYaml;
   final String regionAliasesYaml;
   final String regionFlagsYaml;
   final String regionSortOrderYaml;
+  final bool sortRegions;
 
   void validate() => _ManagedSettings.parse(this);
 }
@@ -358,18 +372,12 @@ final class _ManagedSettings {
       regionAliasesYaml: settings.regionAliasesYaml,
       regionFlagsYaml: settings.regionFlagsYaml,
     );
-    final order = _strings(
-      _load(settings.regionSortOrderYaml, 'region sort order'),
-      'region sort order',
+    final ranks = managedRegionRanks(settings.regionSortOrderYaml);
+    return _ManagedSettings(
+      template,
+      mapping,
+      settings.sortRegions ? ranks : const {},
     );
-    final ranks = <String, int>{};
-    for (final region in order) {
-      if (ranks.containsKey(region)) {
-        throw const FormatException('Sort order must list distinct regions.');
-      }
-      ranks[region] = ranks.length;
-    }
-    return _ManagedSettings(template, mapping, ranks);
   }
 
   int rank(String region) => ranks[region] ?? ranks.length;
@@ -534,7 +542,7 @@ ManagedProfileConfig _build(
   final nodes = [...previous, ...added];
   final regionSlots = [
     for (final (index, node) in nodes.indexed)
-      if (node.region != null) index,
+      if (settings.ranks.isNotEmpty && node.region != null) index,
   ];
   final sortedSlots = [...regionSlots]
     ..sort((left, right) {

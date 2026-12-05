@@ -769,9 +769,11 @@ void main() {
 
     test('a page group holds its testing mark until the run settles', () async {
       final release = Completer<DelayResult>();
-      when(
-        () => _delayCall(mocks.api, 'HK-01', _testUrl),
-      ).thenAnswer((_) => release.future);
+      final entered = Completer<void>();
+      when(() => _delayCall(mocks.api, 'HK-01', _testUrl)).thenAnswer((_) {
+        entered.complete();
+        return release.future;
+      });
       final container = _delayContainer(buildContainer);
       container
           .read(groupsProvider.notifier)
@@ -782,6 +784,7 @@ void main() {
           );
 
       final run = actionOf(container).delayTestPageGroup('Proxy');
+      await entered.future;
       await actionOf(container).delayTestPageGroup('Proxy');
 
       expect(container.read(delayTestingGroupsProvider), {'Proxy'});

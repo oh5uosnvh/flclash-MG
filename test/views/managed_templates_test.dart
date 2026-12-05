@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:fl_clash/common/javascript.dart';
 import 'package:fl_clash/common/managed_conversion_runtime.dart';
+import 'package:fl_clash/common/managed_profile.dart';
 import 'package:fl_clash/common/preferences.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
@@ -16,7 +17,7 @@ import '../helpers/glyph_finders.dart';
 import '../helpers/test_app.dart';
 
 void main() {
-  for (final title in ['配置模板', '地区映射', '旗帜映射', '自定义排序', '转换脚本']) {
+  for (final title in ['配置模板', '地区映射', '旗帜映射', '自定义排序', '自定义过滤', '转换脚本']) {
     testWidgets(
       '$title editor clears the header and scrolls above the keyboard',
       (tester) async {
@@ -51,12 +52,26 @@ void main() {
           of: header,
           matching: find.byGlyph(AppGlyphs.check),
         );
-        final picker = find.descendant(
+        final gear = find.descendant(
           of: header,
-          matching: find.byGlyph(AppGlyphs.importFile),
+          matching: find.byGlyph(AppGlyphs.settings),
         );
         expect(save.hitTestable(), findsOneWidget);
-        expect(picker.hitTestable(), findsOneWidget);
+        expect(gear.hitTestable(), findsOneWidget);
+        expect(
+          find.descendant(of: header, matching: find.byGlyph(AppGlyphs.close)),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: header, matching: find.byGlyph(AppGlyphs.delete)),
+          findsOneWidget,
+        );
+        for (final glyph in [AppGlyphs.reset, AppGlyphs.importFile]) {
+          expect(
+            find.descendant(of: header, matching: find.byGlyph(glyph)),
+            findsNothing,
+          );
+        }
         expect(
           tester.getTopLeft(field).dy,
           greaterThan(tester.getBottomLeft(header).dy),
@@ -93,6 +108,127 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'the narrow template header centers its title and edits a draft',
+    (tester) async {
+      const size = Size(320, 750);
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      const initial = 'Example: [test]';
+      SharedPreferences.setMockInitialValues({
+        'managedProfile.regions': initial,
+      });
+      await tester.runAsync(preferences.rebind);
+      await tester.pumpWidget(
+        TestApp(
+          locale: const Locale('zh'),
+          overrides: [viewSizeProvider.overrideWithBuild((_, _) => size)],
+          child: const ManagedTemplatesView(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final row = find.text('地区映射');
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+
+      final header = find.byType(SheetToolBar);
+      final close = find.byGlyph(AppGlyphs.close);
+      final clear = find.byGlyph(AppGlyphs.delete);
+      final gear = find.byGlyph(AppGlyphs.settings);
+      final save = find.byGlyph(AppGlyphs.check);
+      final title = find.descendant(of: header, matching: row);
+      final controls = [close, clear, title, gear, save];
+      for (final control in controls) {
+        expect(control.hitTestable(), findsOneWidget);
+      }
+      for (var i = 1; i < controls.length; i++) {
+        expect(
+          tester.getTopRight(controls[i - 1]).dx,
+          lessThanOrEqualTo(tester.getTopLeft(controls[i]).dx),
+        );
+      }
+      expect(
+        tester.getCenter(title).dx,
+        closeTo(tester.getCenter(header).dx, 1),
+      );
+      expect(tester.takeException(), isNull);
+
+      final controller = tester
+          .widget<EditableText>(find.byType(EditableText))
+          .controller;
+      expect(controller.text, initial);
+      await tester.tap(clear);
+      await tester.pumpAndSettle();
+      expect(controller.text, isEmpty);
+      await tester.tap(gear);
+      await tester.pumpAndSettle();
+      final reset = find.text('重置', findRichText: true);
+      expect(reset.hitTestable(), findsOneWidget);
+      expect(find.text('上传', findRichText: true).hitTestable(), findsOneWidget);
+      await tester.tap(reset);
+      await tester.pumpAndSettle();
+      expect(controller.text, defaultManagedProfileRegionAliasesYaml);
+      expect(await preferences.getManagedSetting('regions'), initial);
+
+      await tester.tap(close);
+      await tester.pumpAndSettle();
+      expect(header, findsNothing);
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      final field = find.byType(EditableText);
+      expect(tester.widget<EditableText>(field).controller.text, initial);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'the custom filter starts empty and saves literal keyword lines',
+    (tester) async {
+      const size = Size(390, 750);
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      SharedPreferences.setMockInitialValues({});
+      await tester.runAsync(preferences.rebind);
+      await tester.pumpWidget(
+        TestApp(
+          locale: const Locale('zh'),
+          overrides: [viewSizeProvider.overrideWithBuild((_, _) => size)],
+          child: const ManagedTemplatesView(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final row = find.text('自定义过滤');
+      final field = find.byType(EditableText);
+      final save = find.byGlyph(AppGlyphs.check);
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(tester.widget<EditableText>(field).controller.text, isEmpty);
+      expect(find.text('每行一个关键词，按原文匹配，不区分大小写。'), findsOneWidget);
+
+      const keywords = 'Quota [GB]\n#到期提示\nUS .*';
+      await tester.enterText(field, keywords);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(field, findsNothing);
+      expect(await preferences.getManagedSetting('filter'), keywords);
+
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(tester.widget<EditableText>(field).controller.text, keywords);
+      await tester.enterText(field, '');
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(field, findsNothing);
+
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(tester.widget<EditableText>(field).controller.text, isEmpty);
+    },
+  );
 
   testWidgets('the conversion script editor persists the script setting', (
     tester,

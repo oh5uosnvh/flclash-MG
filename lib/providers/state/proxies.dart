@@ -1,5 +1,151 @@
 part of '../state.dart';
 
+final _customProxySortSetting = FutureProvider<bool>(
+  (ref) async => await preferences.getManagedSetting('sortEnabled') == 'true',
+);
+final _customProxyFilterSetting = FutureProvider<bool>(
+  (ref) async => await preferences.getManagedSetting('filterEnabled') == 'true',
+);
+
+final customProxySortEnabledProvider = Provider<bool>(
+  (ref) => ref.watch(_customProxySortSetting).value ?? false,
+);
+final customProxyFilterEnabledProvider = Provider<bool>(
+  (ref) => ref.watch(_customProxyFilterSetting).value ?? false,
+);
+
+final proxyKeywordFilterProvider = FutureProvider<ProxyNameFilter>((ref) async {
+  final enabled = await ref.watch(_customProxyFilterSetting.future);
+  return ProxyNameFilter(
+    enabled ? await preferences.getManagedSetting('filter') ?? '' : '',
+  );
+});
+
+String proxyRemovedSettingKey(int id) => 'groupRemovals.$id';
+
+bool isEditableProxyGroupNode(Proxy node, List<Group> groups) =>
+    !reservedCustomProxyNames.contains(node.name) &&
+    GroupTypeExtension.getGroupType(node.type) == null &&
+    groups.getGroup(node.name) == null;
+
+final proxyGroupRemovalsProvider = FutureProvider.autoDispose
+    .family<Map<String, Set<String>>, int>((ref, id) async {
+      final text = await preferences.getManagedSetting(
+        proxyRemovedSettingKey(id),
+      );
+      if (text == null || text.isEmpty) return const {};
+      try {
+        final data = jsonDecode(text);
+        return data is Map
+            ? {
+                for (final entry in data.entries)
+                  if (entry.key is String && entry.value is List)
+                    entry.key as String: (entry.value as List)
+                        .whereType<String>()
+                        .toSet(),
+              }
+            : const {};
+      } on FormatException {
+        return const {};
+      }
+    });
+
+void invalidateCustomProxyPolicy(Ref ref) {
+  ref.invalidate(_customProxyFilterSetting);
+  ref.invalidate(_customProxySortSetting);
+  ref.invalidate(proxyKeywordFilterProvider);
+  ref.invalidate(customProxyRanksProvider);
+}
+
+final customProxyRanksProvider = FutureProvider<Map<String, int>>((ref) async {
+  final text = await preferences.getManagedSetting('sort');
+  try {
+    return managedRegionRanks(text ?? defaultManagedProfileRegionSortOrderYaml);
+  } on FormatException {
+    return managedRegionRanks(defaultManagedProfileRegionSortOrderYaml);
+  }
+});
+
+final policyGroupsProvider = Provider<List<Group>>((ref) {
+  final groups = ref.watch(groupsProvider);
+  final profileId = ref.watch(currentProfileIdProvider);
+  final filter = ref.watch(proxyKeywordFilterProvider).value;
+  final removed = profileId == null
+      ? null
+      : ref.watch(proxyGroupRemovalsProvider(profileId)).value;
+  final sorted = ref.watch(customProxySortEnabledProvider);
+  final mapping = sorted
+      ? ref.watch(importedRegionMappingProvider).value
+      : null;
+  final ranks = sorted ? ref.watch(customProxyRanksProvider).value : null;
+  if ((filter == null || filter.keywords.isEmpty) &&
+      (removed == null || removed.isEmpty) &&
+      (mapping == null || ranks == null)) {
+    return groups;
+  }
+  final groupNames = {for (final group in groups) group.name};
+  final regionByName = <String, String?>{};
+  return [
+    for (final group in groups)
+      group.copyWith(
+        all: _applyGroupPresentation(
+          group,
+          groupNames,
+          filter,
+          removed?[group.name],
+          mapping,
+          ranks,
+          regionByName,
+        ),
+      ),
+  ];
+});
+
+List<Proxy> _applyGroupPresentation(
+  Group group,
+  Set<String> groupNames,
+  ProxyNameFilter? filter,
+  Set<String>? removed,
+  ManagedRegionMapping? mapping,
+  Map<String, int>? ranks,
+  Map<String, String?> regions,
+) {
+  final nodes = [
+    for (final proxy in group.all)
+      if (groupNames.contains(proxy.name) ||
+          reservedCustomProxyNames.contains(proxy.name) ||
+          (!(removed?.contains(proxy.name) ?? false) &&
+              !(filter?.matches(proxy.name) ?? false)))
+        proxy,
+  ];
+  if (mapping == null || ranks == null) return nodes;
+  final indices = <int>[];
+  final ordered = <({Proxy node, int rank, int order})>[];
+  for (final (index, node) in nodes.indexed) {
+    if (groupNames.contains(node.name) ||
+        reservedCustomProxyNames.contains(node.name)) {
+      continue;
+    }
+    final region = regions.putIfAbsent(
+      node.name,
+      () => mapping.regionOf(node.name),
+    );
+    final rank = ranks[region];
+    if (rank == null) continue;
+    indices.add(index);
+    ordered.add((node: node, rank: rank, order: index));
+  }
+  ordered.sort(
+    (a, b) => a.rank == b.rank
+        ? a.order.compareTo(b.order)
+        : a.rank.compareTo(b.rank),
+  );
+  for (final (index, slot) in indices.indexed) {
+    nodes[slot] = ordered[index].node;
+  }
+  return nodes;
+}
+
 final importedRegionMappingProvider = FutureProvider<ManagedRegionMapping?>((
   ref,
 ) async {
@@ -34,7 +180,7 @@ GroupsState currentGroupsState(Ref ref) {
   final mode = ref.watch(
     patchClashConfigProvider.select((state) => state.mode),
   );
-  final groups = ref.watch(groupsProvider);
+  final groups = ref.watch(policyGroupsProvider);
   final shown = switch (mode) {
     Mode.direct => const <Group>[],
     Mode.global => groups,

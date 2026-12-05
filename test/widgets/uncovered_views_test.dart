@@ -244,13 +244,14 @@ void main() {
     expect(find.byType(PopupMenu), findsNothing);
   });
 
-  for (final (height, managed) in [
-    (780.0, false),
-    (420.0, false),
-    (420.0, true),
+  for (final (height, type) in [
+    (780.0, ProfileType.url),
+    (780.0, ProfileType.file),
+    (420.0, ProfileType.file),
+    (420.0, ProfileType.managed),
   ]) {
     testWidgets(
-      'proxy overflow keeps its timeout actions reachable ($height, managed: $managed)',
+      'proxy overflow keeps its timeout actions reachable ($height, $type)',
       (tester) async {
         final container = _containerFor(
           tester,
@@ -259,7 +260,10 @@ void main() {
             Profile(
               id: 1,
               autoUpdateDuration: Duration.zero,
-              type: managed ? ProfileType.managed : ProfileType.file,
+              type: type,
+              url: type == ProfileType.url
+                  ? 'https://example.invalid/subscription'
+                  : '',
               currentGroupName: 'Selector',
             ),
           ],
@@ -288,6 +292,7 @@ void main() {
         await openProxiesMenu(tester);
         final hide = inMenu(find.text('隐藏超时代理'));
         final delete = inMenu(find.text(labels.deleteTimeouts));
+        final clear = inMenu(find.text(labels.clearAll));
         expect(delete, findsOneWidget);
         final scrollable = inMenu(find.byType(Scrollable));
         final position = tester.state<ScrollableState>(scrollable).position;
@@ -309,13 +314,22 @@ void main() {
         }
         final clipboard = inMenu(find.text(labels.importClipboard));
         final file = inMenu(find.text(labels.importFile));
-        expect(
-          tester.getCenter(clipboard).dy,
-          lessThan(tester.getCenter(file).dy),
-        );
-        expect(tester.getCenter(file).dy, lessThan(tester.getCenter(hide).dy));
+        if (type == ProfileType.url) {
+          expect(clipboard, findsNothing);
+          expect(file, findsNothing);
+        } else {
+          expect(
+            tester.getCenter(clipboard).dy,
+            lessThan(tester.getCenter(file).dy),
+          );
+          expect(
+            tester.getCenter(file).dy,
+            lessThan(tester.getCenter(hide).dy),
+          );
+        }
         expect(hide.hitTestable(), findsOneWidget);
         expect(delete.hitTestable(), findsOneWidget);
+        expect(clear.hitTestable(), findsOneWidget);
         await tester.tap(hide);
         await tester.pumpAndSettle();
         expect(

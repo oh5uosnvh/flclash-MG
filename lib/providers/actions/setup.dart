@@ -667,9 +667,16 @@ class SetupAction extends _$SetupAction {
     );
     final appendSystemDns = networkSetting.appendSystemDns;
     final isCustom = setupState.profileType == ProfileType.custom;
+    final filter = await ref.read(proxyKeywordFilterProvider.future);
+    final removed = profileId == null
+        ? const <String, Set<String>>{}
+        : await ref.read(proxyGroupRemovalsProvider(profileId).future);
+    final policy = ProxyPolicy(filter, removed, reservedCustomProxyNames);
+    final hasProxyPolicy = profileId != null && !policy.isEmpty;
     final scriptContent = isCustom ? null : await setupState.script?.content;
     final hasScript = scriptContent?.isNotEmpty == true;
-    final profileBase = profileId != null && !isCustom && !hasScript
+    final profileBase =
+        profileId != null && !isCustom && !hasScript && !hasProxyPolicy
         ? await _core.getProfileBase(profileId)
         : null;
     Map<String, dynamic> rawConfig = isCustom
@@ -727,6 +734,7 @@ class SetupAction extends _$SetupAction {
         mitmModules: setupState.mitmModules,
         keepOverlay: profileBase != null,
       ),
+      policy: hasProxyPolicy ? policy : null,
     );
     if (profileBase == null) {
       return (yaml: res.yaml, md5: res.md5, counts: res.counts, base: null);

@@ -5,14 +5,13 @@ import 'package:fl_clash/providers/providers.dart'
 import 'package:flutter/widgets.dart';
 
 bool isBulkRemovableProxy(Proxy proxy) =>
-    proxy.providerName == null &&
     !reservedCustomProxyNames.contains(proxy.name) &&
     GroupTypeExtension.getGroupType(proxy.type) == null;
 
 class ProxyBulkSelection extends InheritedWidget {
   const ProxyBulkSelection({
     super.key,
-    required this.enabled,
+    required this.profileId,
     required this.group,
     required this.available,
     required this.selected,
@@ -21,11 +20,11 @@ class ProxyBulkSelection extends InheritedWidget {
     required super.child,
   });
 
-  final bool enabled;
+  final int? profileId;
   final String? group;
   final Set<String> available;
   final Set<String> selected;
-  final ValueChanged<String> onStart;
+  final void Function(int profileId, String group) onStart;
   final ValueChanged<String> onToggle;
 
   static ProxyBulkSelection? maybeOf(BuildContext context) =>
@@ -33,7 +32,7 @@ class ProxyBulkSelection extends InheritedWidget {
 
   @override
   bool updateShouldNotify(ProxyBulkSelection oldWidget) =>
-      enabled != oldWidget.enabled ||
+      profileId != oldWidget.profileId ||
       group != oldWidget.group ||
       !identical(available, oldWidget.available) ||
       !identical(selected, oldWidget.selected);

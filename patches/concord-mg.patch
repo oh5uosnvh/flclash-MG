@@ -201,6 +201,168 @@ index 7867017..b581b3b 100644
              OutboundKind::Hysteria => "Hysteria",
              OutboundKind::Hysteria2 => "Hysteria2",
              OutboundKind::WireGuard => "WireGuard",
+diff --git a/crates/config/src/group.rs b/crates/config/src/group.rs
+index e5ffb55..ba591ba 100644
+--- a/crates/config/src/group.rs
++++ b/crates/config/src/group.rs
+@@ -10,6 +10,8 @@ use crate::lenient::{Fields, Ignored};
+ use crate::net::parse_unsigned_ranges;
+ use crate::proxy::ProxyDef;
+ 
++pub(crate) const DEFAULT_TEST_URL: &str = "https://www.gstatic.com/generate_204";
++
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+ pub enum GroupKind {
+     #[default]
+@@ -302,21 +304,41 @@ pub fn parse_group(map: &Map) -> Result<GroupDef> {
+ }
+ 
+ impl GroupDef {
+-    pub(crate) fn global(proxies: &[ProxyDef], groups: &[GroupDef], url: &str) -> Self {
++    pub(crate) fn global(proxies: &[ProxyDef], groups: &[GroupDef], general: &Map) -> Result<Self> {
++        let mg_exclude = match general.get("mg-global-exclude-filter") {
++            Some(Value::String(text)) => Some(text.as_str()),
++            None | Some(Value::Null) => None,
++            Some(_) => {
++                return Err(ConfigError::new(
++                    "mg-global-exclude-filter must be a string",
++                ));
++            }
++        };
++        if let Some(exclude_filter) = mg_exclude.filter(|text| !text.is_empty()) {
++            filter::validate(exclude_filter)
++                .map_err(|err| err.prefixed("mg-global-exclude-filter: "))?;
++        }
+         let mut members = vec!["DIRECT".to_string(), "REJECT".to_string()];
+         members.extend(proxies.iter().map(|p| p.name.clone()));
+         members.extend(groups.iter().map(|g| g.name.clone()));
+-        GroupDef {
++        Ok(GroupDef {
+             name: "GLOBAL".to_string(),
+             proxies: members,
+-            url: url.to_string(),
++            url: DEFAULT_TEST_URL.to_string(),
+             interval_is_zero: true,
+-            empty_fallback: "COMPATIBLE".to_string(),
++            exclude_filter: mg_exclude.unwrap_or_default().to_string(),
++            empty_fallback: if mg_exclude.is_some() {
++                "REJECT"
++            } else {
++                "COMPATIBLE"
++            }
++            .to_string(),
++            explicit_empty_fallback: mg_exclude.is_some(),
+             lazy: true,
+             expected_status: "*".to_string(),
+             builtin_global: true,
+             ..GroupDef::default()
+-        }
++        })
+     }
+ 
+     /// Adds the nodes `include-all` takes and returns the set-aside ones it matched, which mihomo would hold.
+diff --git a/crates/config/src/keys.rs b/crates/config/src/keys.rs
+index 9313639..f74e44d 100644
+--- a/crates/config/src/keys.rs
++++ b/crates/config/src/keys.rs
+@@ -136,6 +136,7 @@ pub const TOP_T0: &[&str] = &[
+     "proxies",
+     "proxy-groups",
+     "proxy-providers",
++    "mg-global-exclude-filter",
+     "rule-providers",
+     "rules",
+     "dns",
+diff --git a/crates/config/src/profile.rs b/crates/config/src/profile.rs
+index 709c94a..c8cc20a 100644
+--- a/crates/config/src/profile.rs
++++ b/crates/config/src/profile.rs
+@@ -9,7 +9,7 @@ use crate::dns::DnsConfig;
+ use crate::error::{ConfigError, Result};
+ use crate::general::General;
+ use crate::geox::GeoConfig;
+-use crate::group::{GroupDef, GroupKind, find_group_cycle, parse_group};
++use crate::group::{DEFAULT_TEST_URL, GroupDef, GroupKind, find_group_cycle, parse_group};
+ use crate::hosts::{HostsConfig, parse_hosts};
+ use crate::mitm::ScriptKind;
+ use crate::mitm::modules::{AppliedModule, hosts_with_scripts, script_names};
+@@ -30,7 +30,6 @@ mod rules;
+ use rules::{RuleContext, checked_rules};
+ 
+ const RESERVED_PROVIDER: &str = "default";
+-const DEFAULT_TEST_URL: &str = "https://www.gstatic.com/generate_204";
+ 
+ #[derive(Clone, Debug, Default)]
+ pub struct LoadOptions {
+@@ -590,7 +589,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
+     )?;
+     validate_dialers(&proxies, &names)?;
+     if !names.groups.contains("GLOBAL") {
+-        let global = GroupDef::global(&proxies, &groups, DEFAULT_TEST_URL);
++        let global = GroupDef::global(&proxies, &groups, &raw.general)?;
+         groups.push(global);
+     }
+ 
+diff --git a/crates/config/src/provider.rs b/crates/config/src/provider.rs
+index b2db0bc..fabc868 100644
+--- a/crates/config/src/provider.rs
++++ b/crates/config/src/provider.rs
+@@ -69,6 +69,7 @@ pub struct ProxyProviderDef {
+     pub interval: u32,
+     pub filter: String,
+     pub exclude_filter: String,
++    pub mg_exclude_final_names: String,
+     pub exclude_type: String,
+     pub dialer_proxy: String,
+     pub age_secret_key: String,
+@@ -208,6 +209,11 @@ pub fn parse_proxy_provider(name: &str, map: &Map) -> Result<ProxyProviderDef> {
+     let interval = f.u32("interval")?;
+     let filter_text = f.string("filter")?;
+     let exclude_filter = f.string("exclude-filter")?;
++    let mg_exclude_final_names = match f.raw("mg-exclude-final-names") {
++        Some(Value::String(text)) => text.clone(),
++        None => String::new(),
++        Some(_) => return Err(ConfigError::new("mg-exclude-final-names must be a string")),
++    };
+     let exclude_type = f.string("exclude-type")?;
+     let dialer_proxy = f.string("dialer-proxy")?;
+     let age_secret_key = f.string("age-secret-key")?;
+@@ -248,12 +254,13 @@ pub fn parse_proxy_provider(name: &str, map: &Map) -> Result<ProxyProviderDef> {
+         crypt::verify_secret_key(&age_secret_key)
+             .map_err(|err| ConfigError::new(format!("invalid age-secret-key: {}", err.message)))?;
+     }
+-    Ok(ProxyProviderDef {
++    let def = ProxyProviderDef {
+         name: name.to_string(),
+         source,
+         interval,
+         filter: filter_text,
+         exclude_filter,
++        mg_exclude_final_names,
+         exclude_type,
+         dialer_proxy,
+         age_secret_key,
+@@ -261,10 +268,19 @@ pub fn parse_proxy_provider(name: &str, map: &Map) -> Result<ProxyProviderDef> {
+         override_,
+         fallback,
+         raw: map.clone(),
+-    })
++    };
++    def.final_name_exclusion()?;
++    Ok(def)
+ }
+ 
+ impl ProxyProviderDef {
++    pub fn final_name_exclusion(&self) -> Result<Option<CompiledFilter>> {
++        (!self.mg_exclude_final_names.is_empty())
++            .then(|| CompiledFilter::compile(&self.mg_exclude_final_names))
++            .transpose()
++            .map_err(|err| err.prefixed("mg-exclude-final-names: "))
++    }
++
+     pub fn select_proxies(&self, proxies: Vec<Map>) -> Result<Vec<Map>> {
+         let include = CompiledFilter::compile(&self.filter)?;
+         let exclude = if self.exclude_filter.is_empty() {
 diff --git a/crates/config/src/proxy/mod.rs b/crates/config/src/proxy/mod.rs
 index aad7fdc..e7fadd5 100644
 --- a/crates/config/src/proxy/mod.rs
@@ -1227,6 +1389,42 @@ index 0000000..9e80bb4
 +        ProxyParse::Quarantined { .. }
 +    ));
 +}
+diff --git a/crates/config/tests/tiers.rs b/crates/config/tests/tiers.rs
+index d334f58..3920027 100644
+--- a/crates/config/tests/tiers.rs
++++ b/crates/config/tests/tiers.rs
+@@ -48,6 +48,10 @@ const SAMPLES: &[(&str, &str)] = &[
+         "proxy-providers",
+         "proxy-providers: {p: {type: http, url: \"https://a.test/p.yaml\", path: ./p.yaml}}",
+     ),
++    (
++        "mg-global-exclude-filter",
++        "mg-global-exclude-filter: '^blocked'",
++    ),
+     (
+         "rule-providers",
+         "rule-providers: {r: {type: http, behavior: domain, url: \"https://a.test/r.yaml\", path: ./r.yaml}}",
+@@ -335,6 +339,20 @@ fn every_applied_key_changes_what_loads() {
+     assert!(failures.is_empty(), "{failures:#?}");
+ }
+ 
++#[test]
++fn mg_name_filters_reject_bad_types_and_regexes() {
++    for (key, template) in [
++        ("mg-global-exclude-filter", ""),
++        ("mg-exclude-final-names", "proxy-providers:\n  p:\n    type: inline\n    "),
++    ] {
++        for invalid in ["[blocked]", "42", "'blocked`('"] {
++            let error = load_str(&format!("{template}{key}: {invalid}\n"), &LoadOptions::default())
++                .unwrap_err();
++            assert!(error.message.contains(key), "{error}");
++        }
++    }
++}
++
+ #[test]
+ fn every_unsupported_key_is_warned_and_every_inert_key_is_not() {
+     let (empty, _) = loaded("").unwrap();
 diff --git a/crates/config/tests/x365_legacy.rs b/crates/config/tests/x365_legacy.rs
 new file mode 100644
 index 0000000..fe82972
@@ -1414,6 +1612,157 @@ index 8dc3ed7..848e8b1 100644
      handshake(Box::new(stream), target, tasks).await
  }
  
+diff --git a/crates/group/src/outbounds/build.rs b/crates/group/src/outbounds/build.rs
+index a0f1c22..1f53325 100644
+--- a/crates/group/src/outbounds/build.rs
++++ b/crates/group/src/outbounds/build.rs
+@@ -210,17 +210,23 @@ impl Builder<'_> {
+         let empty_fallback = self.empty_fallback(def)?;
+         let policy = policy_of(def);
+ 
+-        let own_check = if own.is_empty() {
+-            None
+-        } else {
+-            let nodes = own
+-                .iter()
+-                .filter_map(|item| match item {
+-                    Item::Live(node) => Some(node.clone()),
+-                    Item::Ghost(_) => None,
+-                })
+-                .collect();
+-            Some(Check::new(
++        let exclude_filter = compile_parts(&def.exclude_filter, '`')
++            .map_err(|err| err.prefixed(&format!("{}: exclude-filter: ", def.name)))?;
++        let nodes: Vec<_> = own
++            .iter()
++            .filter_map(|item| match item {
++                Item::Live(node)
++                    if !exclude_filter
++                        .iter()
++                        .any(|filter| filter.is_match(node.name())) =>
++                {
++                    Some(node.clone())
++                }
++                _ => None,
++            })
++            .collect();
++        let own_check = (!nodes.is_empty()).then(|| {
++            Check::new(
+                 CheckParams {
+                     id: format!("group:{}", def.name),
+                     url: url.clone(),
+@@ -230,8 +236,8 @@ impl Builder<'_> {
+                     expected: expected.clone(),
+                 },
+                 Source::Static(nodes),
+-            ))
+-        };
++            )
++        });
+         if let Some(explicit_url) = &def.explicit_url
+             && !uses.is_empty()
+         {
+@@ -266,8 +272,7 @@ impl Builder<'_> {
+             use_position: def.use_position.clone(),
+             filter: compile_parts(&def.filter, '`')
+                 .map_err(|err| err.prefixed(&format!("{}: filter: ", def.name)))?,
+-            exclude_filter: compile_parts(&def.exclude_filter, '`')
+-                .map_err(|err| err.prefixed(&format!("{}: exclude-filter: ", def.name)))?,
++            exclude_filter,
+             exclude_type: if def.exclude_type.is_empty() {
+                 Vec::new()
+             } else {
+diff --git a/crates/group/src/provider/mod.rs b/crates/group/src/provider/mod.rs
+index d6572c5..5252071 100644
+--- a/crates/group/src/provider/mod.rs
++++ b/crates/group/src/provider/mod.rs
+@@ -117,6 +117,7 @@ pub(crate) fn items_from_maps(
+     maps: Vec<Map<String, Value>>,
+ ) -> Result<Vec<Item>, String> {
+     let selected = def.select_proxies(maps).map_err(|err| err.message)?;
++    let exclude = def.final_name_exclusion().map_err(|err| err.message)?;
+     let mut items = Vec::with_capacity(selected.len());
+     for (index, map) in selected.iter().enumerate() {
+         match factory
+@@ -135,6 +136,9 @@ pub(crate) fn items_from_maps(
+             }))),
+         }
+     }
++    if let Some(exclude) = exclude {
++        items.retain(|item| !exclude.is_match(item.name()));
++    }
+     Ok(items)
+ }
+ 
+@@ -581,6 +585,14 @@ impl ProxyProvider {
+         &self,
+         name: &str,
+     ) -> Result<Option<Map<String, Value>>, ProviderError> {
++        if self
++            .def
++            .final_name_exclusion()
++            .map_err(|err| ProviderError::Content(err.message))?
++            .is_some_and(|filter| filter.is_match(name))
++        {
++            return Ok(None);
++        }
+         let def = self.def.clone();
+         let wanted = name.to_string();
+         let source = match &self.vehicle {
+diff --git a/crates/group/src/tests/build.rs b/crates/group/src/tests/build.rs
+index b6494dd..c92b57d 100644
+--- a/crates/group/src/tests/build.rs
++++ b/crates/group/src/tests/build.rs
+@@ -40,3 +40,49 @@ async fn invalid_group_filters_name_the_group_and_field() {
+         }
+     }
+ }
++
++#[tokio::test]
++async fn mg_global_and_group_filters_exclude_static_health_check_targets() {
++    let rig = Rig::new(
++        "mg-global-exclude-filter: '^blocked-'
++proxies:
++  - {name: blocked-ad, type: reject}
++  - {name: keep, type: direct}
++proxy-groups:
++  - {name: g, type: url-test, proxies: [blocked-ad, keep], exclude-filter: '^blocked-'}
++",
++    );
++    assert!(rig.out.builtin_global());
++    for (name, expected) in [("GLOBAL", &['D', 'R', 'k', 'g'][..]), ("g", &['k'][..])] {
++        let group = rig.out.group(name).unwrap();
++        let (_, check) = group.own_check().unwrap().nodes();
++        assert_eq!(check.len(), expected.len());
++        assert!(check.iter().all(|node| node.name().as_ref() != "blocked-ad"));
++        assert!(group.members().find("blocked-ad").is_none());
++    }
++    assert_eq!(rig.leaf("blocked-ad"), "blocked-ad");
++    assert_eq!(rig.leaf("g"), "keep");
++}
++
++#[tokio::test]
++async fn mg_global_uses_reject_when_emptied_but_does_not_replace_an_explicit_global() {
++    let filtered = Rig::new("mg-global-exclude-filter: '.*'\n");
++    let global = filtered.out.group("GLOBAL").unwrap();
++    assert!(global.members().nodes().is_empty());
++    assert!(global.own_check().is_none());
++    assert_eq!(filtered.leaf("GLOBAL"), "REJECT");
++
++    let missing = Rig::new("");
++    let global = missing.out.group("GLOBAL").unwrap();
++    assert_eq!(global.empty_fallback().name().as_ref(), "COMPATIBLE");
++
++    let explicit = Rig::new(
++        "mg-global-exclude-filter: '.*'
++proxy-groups:
++  - {name: GLOBAL, type: select, proxies: [DIRECT]}
++  - {name: g, type: select, proxies: [GLOBAL]}
++",
++    );
++    assert!(!explicit.out.builtin_global());
++    assert_eq!(explicit.leaf("g"), "DIRECT");
++}
 diff --git a/crates/group/src/tests/delays.rs b/crates/group/src/tests/delays.rs
 index a028205..66cb387 100644
 --- a/crates/group/src/tests/delays.rs
@@ -1858,6 +2207,80 @@ index dcbd380..d3900c4 100644
              tasks,
          };
          let out = Outbounds::build(&mut profile.clone(), deps)?;
+diff --git a/crates/group/src/tests/providers.rs b/crates/group/src/tests/providers.rs
+index b88ab3c..accb379 100644
+--- a/crates/group/src/tests/providers.rs
++++ b/crates/group/src/tests/providers.rs
+@@ -59,6 +59,69 @@ async fn a_file_provider_loads_from_the_home_directory() {
+     assert_eq!(rig.leaf("g"), "n1");
+ }
+ 
++#[tokio::test]
++async fn mg_provider_filters_final_names_and_publishes_an_empty_update() {
++    let rig = Rig::new(
++        "proxy-providers:
++  p:
++    type: file
++    path: p.yaml
++    filter: '^raw-'
++    exclude-filter: '^raw-drop$'
++    exclude-type: socks5
++    override:
++      additional-prefix: 'p-'
++      additional-suffix: '-s'
++      proxy-name:
++        - {pattern: '^raw-', target: ''}
++    mg-exclude-final-names: '^p-ad-s$`^p-news-s$'
++    health-check: {enable: true, url: 'http://probe.test/', lazy: false}
++    payload: [{name: raw-ad, type: direct}]
++proxy-groups:
++  - {name: g, type: select, use: [p], empty-fallback: REJECT}
++",
++    );
++    let provider = rig.out.provider("p").unwrap();
++    assert!(provider.nodes().items().is_empty());
++    assert_eq!(rig.leaf("g"), "REJECT");
++    write_file(
++        &rig,
++        "proxies:
++  - {name: raw-ad, type: direct}
++  - {name: raw-news, type: direct}
++  - {name: raw-keep, type: direct}
++  - {name: raw-drop, type: direct}
++  - {name: raw-socks, type: socks5}
++  - {name: keep2, type: direct}
++",
++    );
++    provider.initial().await.unwrap();
++    assert_eq!(names(&rig, "g"), ["p-keep-s"]);
++    let (_, nodes) = provider.check().nodes();
++    assert_eq!(nodes.len(), 1);
++    assert_eq!(nodes[0].name().as_ref(), "p-keep-s");
++    assert!(provider.definition("p-ad-s").await.unwrap().is_none());
++
++    for (content, message) in [
++        ("proxies: []\n", "doesn't match any proxy"),
++        ("proxies: [{name: raw-drop, type: direct}]\n", "doesn't match any proxy"),
++        ("proxies: [{name: raw-ad}]\n", "doesn't match any proxy"),
++        ("proxies: [{name: raw-ad, type: ss}]\n", "proxy 0 error"),
++    ] {
++        let err = provider.side_load(content.as_bytes()).await.unwrap_err();
++        assert!(matches!(err, ProviderError::Content(text) if text.contains(message)));
++        assert_eq!(names(&rig, "g"), ["p-keep-s"]);
++    }
++
++    let version = provider.version();
++    provider.side_load(list(&["raw-ad", "raw-news"]).as_bytes()).await.unwrap();
++    assert!(provider.version() > version);
++    assert!(provider.nodes().items().is_empty());
++    assert!(provider.check().nodes().1.is_empty());
++    assert_eq!(rig.leaf("g"), "REJECT");
++    assert!(phases(&rig).ends_with(&[ResourcePhase::Updating, ResourcePhase::Updated]));
++}
++
+ #[tokio::test]
+ async fn a_path_outside_the_home_directory_is_refused() {
+     let escaped = FILE_PROVIDER.replace("p.yaml", "../p.yaml");
 diff --git a/crates/group/src/urltest.rs b/crates/group/src/urltest.rs
 index 77f4eeb..38fc952 100644
 --- a/crates/group/src/urltest.rs
@@ -6085,10 +6508,18 @@ index 5ab84fc..bb206b2 100644
    rejected when the node is built, and padding statistics are approximated.
  - **Hysteria2 `realm-opts`:** works against mihomo's `hysteria2-realm` listener, including through two NATs; it speaks
 diff --git a/schema/config-schema.json b/schema/config-schema.json
-index f4bcfac..0b04f21 100644
+index f4bcfac..24484c4 100644
 --- a/schema/config-schema.json
 +++ b/schema/config-schema.json
-@@ -494,6 +494,9 @@
+@@ -23,6 +23,7 @@
+       "proxies",
+       "proxy-groups",
+       "proxy-providers",
++      "mg-global-exclude-filter",
+       "rule-providers",
+       "rules",
+       "dns",
+@@ -494,6 +495,9 @@
        "http"
      ],
      "t1": [
