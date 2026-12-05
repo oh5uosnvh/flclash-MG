@@ -12,6 +12,10 @@ spec.loader.exec_module(verifier)
 
 
 class ArchivePaths(unittest.TestCase):
+    def test_stable_and_dev_identities(self):
+        self.assertEqual(verifier.android_identity('release'), ('com.follow.clash.rs', 'FlClash RS'))
+        self.assertEqual(verifier.android_identity('debug'), ('com.follow.clash.rs.mg.dev', 'FlClash MG'))
+
     def verify(self, names, *, android):
         container = io.BytesIO()
         with warnings.catch_warnings():

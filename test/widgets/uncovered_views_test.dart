@@ -292,7 +292,7 @@ void main() {
         await openProxiesMenu(tester);
         final hide = inMenu(find.text('隐藏超时代理'));
         final delete = inMenu(find.text(labels.deleteTimeouts));
-        final clear = inMenu(find.text(labels.clearAll));
+        final clear = inMenu(find.text('清空分组代理'));
         expect(delete, findsOneWidget);
         final scrollable = inMenu(find.byType(Scrollable));
         final position = tester.state<ScrollableState>(scrollable).position;

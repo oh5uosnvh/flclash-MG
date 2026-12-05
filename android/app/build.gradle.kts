@@ -14,6 +14,7 @@ val localProperties = Properties().apply {
 }
 
 val mgBuild = providers.environmentVariable("FLCLASH_MG").orNull == "1"
+val mgStable = mgBuild && providers.environmentVariable("FLCLASH_MG_STABLE").orNull == "1"
 val mgStorePath = providers.environmentVariable("MG_ANDROID_KEYSTORE_PATH").orNull
 val releaseStoreFile = if (mgBuild && mgStorePath != null) file(mgStorePath) else file("keystore.jks")
 fun signingProperty(property: String, environment: String): String? =
@@ -38,15 +39,15 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    if (mgBuild) {
+    if (mgBuild && !mgStable) {
         buildFeatures {
             resValues = true
         }
     }
 
     defaultConfig {
-        applicationId = if (mgBuild) "com.follow.clash.rs.mg" else "com.follow.clash.rs"
-        if (mgBuild) resValue("string", "app_name", "FlClash MG")
+        applicationId = if (mgBuild && !mgStable) "com.follow.clash.rs.mg" else "com.follow.clash.rs"
+        if (mgBuild && !mgStable) resValue("string", "app_name", "FlClash MG")
         minSdk = flutter.minSdkVersion
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = flutter.versionCode

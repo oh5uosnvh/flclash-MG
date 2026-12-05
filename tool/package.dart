@@ -175,6 +175,7 @@ List<Step> planBuild(
   final defines = buildDefines(env: env, tag: tag, mg: mg);
   final nativeEnvironment = {
     'FLCLASH_MG': mg ? '1' : '0',
+    if (mg && env == 'stable') 'FLCLASH_MG_STABLE': '1',
     if (context.os == ReleaseOs.windows) 'CARGO_FLCLASH_MG': mg ? '1' : '0',
   };
   final steps = <Step>[

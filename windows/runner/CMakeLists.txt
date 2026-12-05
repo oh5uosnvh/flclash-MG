@@ -31,6 +31,9 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FLUTT
 target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 if(FLCLASH_MG)
   target_compile_definitions(${BINARY_NAME} PRIVATE "FLCLASH_MG")
+  if("$ENV{FLCLASH_MG_STABLE}" STREQUAL "1")
+    target_compile_definitions(${BINARY_NAME} PRIVATE "FLCLASH_MG_STABLE")
+  endif()
 endif()
 
 # Add dependency libraries and include directories. Add any application-specific

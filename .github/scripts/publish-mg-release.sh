@@ -73,9 +73,10 @@ stage_package() {
         .app_sha == $sha and .ref == $ref and .workflow_run == $run and
         .build_number == $build and .target == $target and
         .artifact == $name and .artifact_sha256 == $digest and
+        .verification.application_label == "FlClash RS" and
         (if $target == "android-arm64-v8a" then
           .verification.signature == "release" and
-          .verification.application_id == "com.follow.clash.rs.mg" and
+          .verification.application_id == "com.follow.clash.rs" and
           (.verification.certificate_sha256 | test("^[0-9a-f]{64}$"))
         else
           .verification.format == "portable" and
@@ -98,7 +99,14 @@ for asset in "${assets[@]}"; do
     '{name: $name, digest: $digest, state: "uploaded"}'
 done > "$stage/expected-assets.jsonl"
 
-if [[ $tag == v0.9.5-rs.mg.4 ]]; then
+if [[ $tag == v0.9.5-rs.mg.5 ]]; then
+  cat > "$stage/release-notes.md" <<'NOTES'
+- 内置模板编辑器统一紧凑顶栏，齿轮菜单提供重置与上传。
+- 新增可手动启用的自定义排列和关键词过滤，命中的节点不参与延迟测试。
+- 订阅、本地文件、新建配置都支持删除超时代理、清空分组代理和长按多选删除。操作仅作用于当前组。
+- Android 正式包名改为 `com.follow.clash.rs`，Android 和 Windows 显示名均为 `FlClash RS`。这是独立签名的 MG 构建，并非上游原包。旧 MG 包需通过备份导入迁移；签名不同的同包名应用无法覆盖安装。
+NOTES
+elif [[ $tag == v0.9.5-rs.mg.4 ]]; then
   cat > "$stage/release-notes.md" <<'NOTES'
 - 订阅配置隐藏节点导入、删除超时代理和清空全部代理入口。本地文件及新建配置保留这些操作。
 - 各配置的节点按内置旗帜映射补全缺失的 Emoji，已有旗帜和原始节点名保持原样。

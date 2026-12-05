@@ -60,7 +60,7 @@ class ManagedProfileLabels {
   String confirmDeleteTimeouts(String group, int count) => _zh
       ? '删除「$group」分组中超时的 $count 个代理？'
       : 'Delete $count timed-out proxies from “$group”?';
-  String get clearAll => _zh ? '清空当前分组代理' : 'Clear current group';
+  String get clearAll => _zh ? '清空分组代理' : 'Clear current group';
   String confirmClearAll(String group, int count) => _zh
       ? '删除「$group」分组中全部 $count 个可删除的代理？'
       : 'Delete all $count removable proxies in “$group”?';

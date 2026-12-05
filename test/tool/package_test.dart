@@ -125,6 +125,22 @@ void main() {
     }
   });
 
+  test('stable MG packages use the RS display identity', () {
+    for (final os in [ReleaseOs.android, ReleaseOs.windows]) {
+      final plan = package.planBuild(
+        _context(os),
+        env: 'stable',
+        tag: 'v0.9.5-rs.mg.5',
+        mg: true,
+        androidArches: [if (os == ReleaseOs.android) ReleaseArch.arm64],
+        verbose: false,
+      );
+      final env = plan.whereType<Command>().single.environment;
+      expect(env['FLCLASH_MG'], '1');
+      expect(env['FLCLASH_MG_STABLE'], '1');
+    }
+  });
+
   test('refuses to package while a native build hook is skipped', () {
     const pubspec = '''
 hooks:

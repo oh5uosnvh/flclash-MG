@@ -89,8 +89,9 @@ def verify_apk(archive, path, build, signing, expected_cert):
     badging = run(str(tools / 'aapt2'), 'dump', 'badging', str(path))
     pkg = re.search(r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging, re.M)
     base, _ = version()
-    identity = 'com.follow.clash.rs.mg' + ('.dev' if signing == 'debug' else '')
+    identity, label = android_identity(signing)
     require(pkg and pkg.groups() == (identity, str(build + 2000), base), 'wrong APK identity/version')
+    require(re.search(rf"^application-label:'{re.escape(label)}'$", badging, re.M), 'wrong APK label')
     require(re.search(r"^native-code: 'arm64-v8a'$", badging, re.M), 'AAPT ABI does not match')
     report = run(str(tools / 'apksigner'), 'verify', '--verbose', '--print-certs', str(path))
     signer = r'(?:Signer #\d+|V(?:2|3(?:\.\d+)?) Signer[^:\n]*):?'
@@ -105,11 +106,18 @@ def verify_apk(archive, path, build, signing, expected_cert):
             (signing == 'debug' and dns and all(
                 re.search(r'(?:^|,\s*)CN=Android Debug(?:,|$)', dn) for dn in dns)),
             'APK signer differs from the selected signing mode')
-    return {'application_id': identity, 'version_name': base, 'version_code': build + 2000,
+    return {'application_id': identity, 'application_label': label,
+            'version_name': base, 'version_code': build + 2000,
             'signature': signing, 'certificate_sha256': cert, 'native': native_hashes}
 
 
-def verify_windows(archive, base, build):
+def android_identity(signing):
+    require(signing in ('release', 'debug'), 'unexpected APK signing mode')
+    return ('com.follow.clash.rs', 'FlClash RS') if signing == 'release' else (
+        'com.follow.clash.rs.mg.dev', 'FlClash MG')
+
+
+def verify_windows(archive, base, build, channel):
     pe = ('FlClash-MG.exe', 'FlClashCore.exe', 'FlClashHelperService.exe',
           'flutter_windows.dll', 'rust_api.dll', 'vcruntime140.dll')
     for name in pe:
@@ -141,6 +149,7 @@ def verify_windows(archive, base, build):
             command = ('$f = Get-Item -LiteralPath $env:MG_VERIFY_PE; '
                        '$s = Get-AuthenticodeSignature -LiteralPath $f.FullName; '
                        '@{status=[string]$s.Status; product=$f.VersionInfo.ProductName; '
+                       'description=$f.VersionInfo.FileDescription; '
                        'major=$f.VersionInfo.FileMajorPart; minor=$f.VersionInfo.FileMinorPart; '
                        'patch=$f.VersionInfo.FileBuildPart; build=$f.VersionInfo.FilePrivatePart} | ConvertTo-Json -Compress')
             info = json.loads(subprocess.check_output(
@@ -152,12 +161,15 @@ def verify_windows(archive, base, build):
                 version_parts = [info[key] for key in ('major', 'minor', 'patch', 'build')]
                 require(info['product'] == 'clash.rs.mg' and version_parts == [*map(int, base.split('.')), build],
                         'wrong Windows product identity/version')
+                label = 'FlClash RS' if channel == 'stable' else 'FlClash MG'
+                require(info['description'] == label, 'wrong Windows display name')
         report = json.loads(run(str(Path(staging) / 'FlClashCore.exe'), '-t', '-c', str(ROOT / FIXTURE)))
         warnings = report.get('warnings')
         require(isinstance(warnings, list) and
                 [(w.get('code'), w.get('path')) for w in warnings] == [('proxy_option', 'proxies[6]')],
                 f'unexpected packaged Concord profile diagnostics: {report}')
-    return {'format': 'portable', 'signature_status': signatures, 'core_sha256': core_sha,
+    return {'format': 'portable', 'application_label': label,
+            'signature_status': signatures, 'core_sha256': core_sha,
             'profile_check': 'concord -t', 'profile_warnings': warnings}
 
 
@@ -222,7 +234,7 @@ def main():
             report = verify_apk(archive, path, build, signing, cert)
         else:
             require(not args, 'unexpected Windows arguments')
-            report = verify_windows(archive, base, build)
+            report = verify_windows(archive, base, build, channel)
 
     provenance = {
         'app_sha': commit,

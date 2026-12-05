@@ -70,7 +70,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
-#ifdef FLCLASH_MG
+#if defined(FLCLASH_MG) && !defined(FLCLASH_MG_STABLE)
   if (!window.Create(L"FlClash MG", origin, size)) {
 #else
   if (!window.Create(L"FlClash RS", origin, size)) {

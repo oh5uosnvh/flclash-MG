@@ -90,13 +90,16 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.follow" "\0"
-#ifdef FLCLASH_MG
+#if defined(FLCLASH_MG) && !defined(FLCLASH_MG_STABLE)
             VALUE "FileDescription", "FlClash MG" "\0"
+#else
+            VALUE "FileDescription", "FlClash RS" "\0"
+#endif
+#ifdef FLCLASH_MG
             VALUE "InternalName", "FlClash-MG" "\0"
             VALUE "OriginalFilename", "FlClash-MG.exe" "\0"
             VALUE "ProductName", "clash.rs.mg" "\0"
 #else
-            VALUE "FileDescription", "FlClash RS" "\0"
             VALUE "InternalName", "FlClash-RS" "\0"
             VALUE "OriginalFilename", "FlClash-RS.exe" "\0"
             VALUE "ProductName", "clash.rs" "\0"

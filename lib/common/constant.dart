@@ -13,7 +13,7 @@ const appName = 'FlClash';
 
 /// What the system shows for the installed package, as the packaging files
 /// name it.
-const packageDisplayName = mgBuild
+const packageDisplayName = mgBuild && _appEnv != 'stable'
     ? 'FlClash MG'
     : (rsSideBySide ? 'FlClash RS' : appName);
 
@@ -58,6 +58,7 @@ const watchExecution = false;
 
 const safeModeBuild = bool.fromEnvironment('SAFE_MODE');
 const mgBuild = bool.fromEnvironment('MG_BUILD');
+const _appEnv = String.fromEnvironment('APP_ENV', defaultValue: 'pre');
 
 /// Gates what only the Concord core of the rs line can serve, such as MITM.
 /// The rs line strips each check with `tool/strip_rs_feature.dart` instead of
