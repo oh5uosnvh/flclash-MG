@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -14,6 +15,8 @@ import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+part 'managed_template_sheet.dart';
 
 const _managedFileLimit = 4 * 1024 * 1024;
 const _yamlExtensions = ['yaml', 'yml'];
@@ -83,12 +86,7 @@ class ManagedTemplatesView extends StatelessWidget {
                 ListItem(
                   title: Text(setting.label(labels)),
                   trailing: const GlyphIcon(AppGlyphs.chevronForward),
-                  onTap: () => unawaited(
-                    showFormSheet<void>(
-                      context: context,
-                      builder: (_) => _ManagedTemplateForm(setting: setting),
-                    ),
-                  ),
+                  onTap: () => unawaited(_openTemplate(context, setting)),
                 ),
             ],
           ),
@@ -99,9 +97,15 @@ class ManagedTemplatesView extends StatelessWidget {
 }
 
 class _ManagedTemplateForm extends ConsumerStatefulWidget {
-  const _ManagedTemplateForm({required this.setting});
+  const _ManagedTemplateForm({
+    required this.setting,
+    this.onEditing,
+    this.onHeaderDrag,
+  });
 
   final _ManagedSetting setting;
+  final VoidCallback? onEditing;
+  final GestureDragEndCallback? onHeaderDrag;
 
   @override
   ConsumerState<_ManagedTemplateForm> createState() =>
@@ -110,6 +114,7 @@ class _ManagedTemplateForm extends ConsumerStatefulWidget {
 
 class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
   final _controller = TextEditingController();
+  final _focus = FocusNode();
   bool _busy = false;
   bool _loaded = false;
   String? _error;
@@ -120,13 +125,19 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
   @override
   void initState() {
     super.initState();
+    _focus.addListener(_onFocus);
     unawaited(_load());
   }
 
   @override
   void dispose() {
+    _focus.dispose();
     _controller.dispose();
     super.dispose();
+  }
+
+  void _onFocus() {
+    if (_focus.hasFocus) widget.onEditing?.call();
   }
 
   Future<void> _load() async {
@@ -238,61 +249,82 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
       preferredSize: const Size.fromHeight(sheetToolbarHeight),
       child: SizedBox(
         height: sheetToolbarHeight,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: Row(
-            children: [
-              IconButton(
-                tooltip: localizations.close,
-                onPressed:
-                    SheetProvider.of(context)?.onClose ??
-                    () => context.safeNestedPop(),
-                icon: const GlyphIcon(AppGlyphs.close),
-              ),
-              IconButton(
-                tooltip: labels.clearDraft,
-                onPressed: enabled ? _clearDraft : null,
-                icon: GlyphIcon(
-                  AppGlyphs.delete,
-                  color: enabled ? context.colorScheme.error : null,
+        child: GestureDetector(
+          onVerticalDragEnd: widget.onHeaderDrag,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Row(
+              children: [
+                IconButton(
+                  tooltip: localizations.close,
+                  onPressed:
+                      SheetProvider.of(context)?.onClose ??
+                      () => context.safeNestedPop(),
+                  icon: const GlyphIcon(AppGlyphs.close),
                 ),
-              ),
-              Expanded(
-                child: Text(
-                  widget.setting.label(labels),
-                  textAlign: TextAlign.center,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTextStyle.headline.of(context),
+                IconButton(
+                  tooltip: labels.clearDraft,
+                  onPressed: enabled ? _clearDraft : null,
+                  icon: GlyphIcon(
+                    AppGlyphs.delete,
+                    color: enabled ? context.colorScheme.error : null,
+                  ),
                 ),
-              ),
-              PopupAnchor(
-                placement: PopupPlacement.belowPoint,
-                bare: true,
-                targetBuilder: (open) => IconButton(
-                  tooltip: localizations.settings,
-                  onPressed: enabled ? open : null,
-                  icon: const GlyphIcon(AppGlyphs.settings),
+                Expanded(
+                  child: Text(
+                    widget.setting.label(labels),
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTextStyle.headline.of(context),
+                  ),
                 ),
-                popupBuilder: (_) => PopupMenu(
-                  items: [
-                    PopupMenuItem(
-                      label: localizations.reset,
-                      onPressed: () => unawaited(_resetDraft()),
+                TextFieldTapRegion(
+                  child: Builder(
+                    builder: (context) => IconButton(
+                      tooltip: localizations.settings,
+                      onPressed: enabled ? () => _openTools(context) : null,
+                      icon: const GlyphIcon(AppGlyphs.settings),
                     ),
-                    PopupMenuItem(
-                      label: localizations.upload,
-                      onPressed: () => unawaited(_pickFile()),
-                    ),
-                  ],
+                  ),
                 ),
+                IconButton(
+                  tooltip: localizations.save,
+                  onPressed: enabled ? () => unawaited(_save()) : null,
+                  icon: _loaded && _busy
+                      ? const ActivityIndicator(size: 24)
+                      : const GlyphIcon(AppGlyphs.check),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openTools(BuildContext context) {
+    final navigator = sheetNavigatorOf(context);
+    final box = context.findRenderObject();
+    final viewport = navigator.context.findRenderObject();
+    if (box is! RenderBox || viewport is! RenderBox || !box.hasSize) return;
+    final anchor =
+        box.localToGlobal(Offset.zero, ancestor: viewport) & box.size;
+    final localizations = context.appLocalizations;
+    unawaited(
+      navigator.push(
+        _TemplateToolsRoute(
+          anchorOf: () => anchor,
+          barrierLabel: localizations.close,
+          builder: (_) => PopupMenu(
+            items: [
+              PopupMenuItem(
+                label: localizations.reset,
+                onPressed: () => unawaited(_resetDraft()),
               ),
-              IconButton(
-                tooltip: localizations.save,
-                onPressed: enabled ? () => unawaited(_save()) : null,
-                icon: _loaded && _busy
-                    ? const ActivityIndicator(size: 24)
-                    : const GlyphIcon(AppGlyphs.check),
+              PopupMenuItem(
+                label: localizations.upload,
+                onPressed: () => unawaited(_pickFile()),
               ),
             ],
           ),
@@ -319,6 +351,8 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
                   ErrorBanner(message: _error),
                   TextField(
                     controller: _controller,
+                    focusNode: _focus,
+                    onTap: widget.onEditing,
                     keyboardType: TextInputType.multiline,
                     minLines: 14,
                     maxLines: null,

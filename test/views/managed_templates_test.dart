@@ -19,11 +19,13 @@ import '../helpers/test_app.dart';
 void main() {
   for (final title in ['配置模板', '地区映射', '旗帜映射', '自定义排序', '自定义过滤', '转换脚本']) {
     testWidgets(
-      '$title editor clears the header and scrolls above the keyboard',
+      '$title holds both sheet frames and scrolls above the keyboard',
       (tester) async {
         const size = Size(390, 750);
         tester.view.physicalSize = size;
         tester.view.devicePixelRatio = 1;
+        tester.view.padding = const FakeViewPadding(top: 26, bottom: 10);
+        tester.view.viewPadding = const FakeViewPadding(top: 26, bottom: 10);
         addTearDown(tester.view.reset);
         SharedPreferences.setMockInitialValues({});
         await tester.runAsync(preferences.rebind);
@@ -39,6 +41,15 @@ void main() {
         await tester.pumpAndSettle();
 
         final header = find.byType(SheetToolBar);
+        final frame = find.byKey(
+          const ValueKey('managed-template-sheet-frame'),
+        );
+        final initial = tester.getRect(frame);
+        expect(
+          initial.top,
+          closeTo(size.height - (size.height - 26) * 9 / 16, .5),
+        );
+        expect(initial.left, closeTo(8, .5));
         final field = find.byType(EditableText);
         final editor = tester.widget<EditableText>(field);
         if (title == '转换脚本') {
@@ -58,6 +69,18 @@ void main() {
         );
         expect(save.hitTestable(), findsOneWidget);
         expect(gear.hitTestable(), findsOneWidget);
+        final initialBar = tester.getRect(header);
+        await tester.tap(gear);
+        await tester.pumpAndSettle();
+        expect(
+          find.text('重置', findRichText: true).hitTestable(),
+          findsOneWidget,
+        );
+        expect(tester.getRect(frame), initial);
+        expect(tester.getRect(header), initialBar);
+        await tester.tapAt(const Offset(5, 100));
+        await tester.pumpAndSettle();
+        expect(tester.getRect(frame), initial);
         expect(
           find.descendant(of: header, matching: find.byGlyph(AppGlyphs.close)),
           findsOneWidget,
@@ -83,9 +106,17 @@ void main() {
           inInclusiveRange(0, 2),
         );
 
+        await tester.pumpAndSettle();
+        final editing = tester.getRect(frame);
+        final editingBar = tester.getRect(header);
+        expect(editing.top, closeTo(size.height - (size.height - 26) * .9, .5));
+        expect(editing.left, closeTo(0, .5));
+
         const keyboard = 310.0;
         tester.view.viewInsets = const FakeViewPadding(bottom: keyboard);
         await tester.pumpAndSettle();
+        expect(tester.getRect(frame), editing);
+        expect(tester.getRect(header), editingBar);
         final scroll = Scrollable.of(tester.element(field));
         expect(scroll.position.viewportDimension, greaterThan(0));
         expect(save.hitTestable(), findsOneWidget);
@@ -104,6 +135,24 @@ void main() {
           editable.localToGlobal(caret.bottomLeft).dy,
           lessThanOrEqualTo(size.height - keyboard),
         );
+        await tester.tap(gear);
+        await tester.pumpAndSettle();
+        expect(
+          find.text('上传', findRichText: true).hitTestable(),
+          findsOneWidget,
+        );
+        expect(editor.focusNode.hasFocus, isTrue);
+        expect(tester.getRect(frame), editing);
+        expect(tester.getRect(header), editingBar);
+        await tester.tapAt(const Offset(5, 55));
+        await tester.pumpAndSettle();
+        expect(tester.getRect(frame), editing);
+        await tester.tapAt(tester.getTopLeft(field) + const Offset(5, 8));
+        await tester.pumpAndSettle();
+        expect(tester.getRect(frame), editing);
+        tester.view.resetViewInsets();
+        await tester.pumpAndSettle();
+        expect(tester.getRect(frame), editing);
         expect(tester.takeException(), isNull);
       },
     );

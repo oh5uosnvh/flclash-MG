@@ -99,7 +99,13 @@ for asset in "${assets[@]}"; do
     '{name: $name, digest: $digest, state: "uploaded"}'
 done > "$stage/expected-assets.jsonl"
 
-if [[ $tag == v0.9.5-rs.mg.5 ]]; then
+if [[ $tag == v0.9.5-rs.mg.6 ]]; then
+  cat > "$stage/release-notes.md" <<'NOTES'
+- 内置模板：初次打开停在半屏；点击输入框只展开到编辑档，键盘只调整输入区域。
+- 打开或关闭齿轮菜单时，编辑弹窗的位置与大小保持不变。
+- Android 延续 MG.5 的包名 `com.follow.clash.rs` 和 MG 正式签名。
+NOTES
+elif [[ $tag == v0.9.5-rs.mg.5 ]]; then
   cat > "$stage/release-notes.md" <<'NOTES'
 - 内置模板编辑器统一紧凑顶栏，齿轮菜单提供重置与上传。
 - 新增可手动启用的自定义排列和关键词过滤，命中的节点不参与延迟测试。
