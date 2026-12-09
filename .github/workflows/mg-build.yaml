@@ -3,7 +3,7 @@ name: MG builds
 on:
   push:
     tags:
-      - 'v0.9.5-rs.mg.8'
+      - 'v0.9.5-rs.mg.9'
 
 permissions:
   contents: read
@@ -27,7 +27,7 @@ jobs:
       github.repository == 'oh5uosnvh/flclash-MG' &&
       github.event_name == 'push' && github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner &&
-      github.ref == 'refs/tags/v0.9.5-rs.mg.8' &&
+      github.ref == 'refs/tags/v0.9.5-rs.mg.9' &&
       github.event.created && !github.event.deleted && !github.event.forced
     name: Concord protocol and profile tests
     runs-on: ubuntu-24.04

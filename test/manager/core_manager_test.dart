@@ -541,8 +541,8 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('a test URL change reaches the Core as an update, without an '
-      'apply', (tester) async {
+  testWidgets('a test URL change patches the Core and reapplies the profile '
+      'for URL-test groups', (tester) async {
     final setupAction = _ApplyRecordingSetupAction();
     final container = await _pumpCoreManager(
       tester,
@@ -556,7 +556,7 @@ void main() {
     await tester.pump();
 
     expect(setupAction.updates, 1);
-    expect(setupAction.applies, 0);
+    expect(setupAction.applies, 1);
 
     await tester.pumpWidget(const SizedBox.shrink());
   });
