@@ -1179,6 +1179,97 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('a general snapshot preserves the saved settings and requests '
+      'one repair, then a dashboard change updates them', (tester) async {
+    final harness = _harness();
+    final setup = _ApplyRecordingSetupAction();
+    const saved = PatchClashConfig(
+      generalOverrideKeys: {
+        GeneralOverrideKey.unifiedDelay,
+        GeneralOverrideKey.tcpConcurrent,
+      },
+      unifiedDelay: false,
+      tcpConcurrent: true,
+      findProcessMode: FindProcessMode.always,
+    );
+    const reported = GeneralChange(
+      unifiedDelay: true,
+      tcpConcurrent: false,
+      findProcessMode: 'strict',
+    );
+    when(() => harness.mocks.api.general()).thenAnswer(
+      (_) async => const GeneralStateDto(
+        seq: 1,
+        general: reported,
+        selections: {},
+      ),
+    );
+    final container = await _pumpConnected(
+      tester,
+      harness,
+      overrides: [
+        patchClashConfigProvider.overrideWithBuild((_, _) => saved),
+        setupActionProvider.overrideWith(() => setup),
+      ],
+    );
+    await tester.pump();
+
+    verify(() => harness.mocks.api.general()).called(1);
+    expect(container.read(patchClashConfigProvider), saved);
+    expect(setup.updates, 1);
+
+    harness.feeds.events.add(const [
+      StateChangedEvent(
+        seq: 2,
+        origin: ChangeOrigin.controller,
+        change: reported,
+      ),
+    ]);
+    await tester.pump();
+
+    expect(
+      container.read(patchClashConfigProvider),
+      saved.copyWith(
+        unifiedDelay: true,
+        tcpConcurrent: false,
+        findProcessMode: FindProcessMode.strict,
+      ),
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a snapshot mismatch in unpicked general overrides requests '
+      'no repair', (tester) async {
+    final harness = _harness();
+    final setup = _ApplyRecordingSetupAction();
+    when(() => harness.mocks.api.general()).thenAnswer(
+      (_) async => const GeneralStateDto(
+        seq: 1,
+        general: GeneralChange(unifiedDelay: false, tcpConcurrent: false),
+        selections: {},
+      ),
+    );
+    final container = await _pumpConnected(
+      tester,
+      harness,
+      overrides: [
+        patchClashConfigProvider.overrideWithBuild(
+          (_, _) => const PatchClashConfig(),
+        ),
+        setupActionProvider.overrideWith(() => setup),
+      ],
+    );
+    await tester.pump();
+
+    verify(() => harness.mocks.api.general()).called(1);
+    final config = container.read(patchClashConfigProvider);
+    expect(config.tcpConcurrent, isFalse);
+    expect(config.unifiedDelay, isFalse);
+    expect(config.generalOverrideKeys, isEmpty);
+    expect(setup.updates, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('a resynced event reads the groups and providers again', (
     tester,
   ) async {

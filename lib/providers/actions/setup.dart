@@ -452,15 +452,16 @@ class SetupAction extends _$SetupAction {
   @visibleForTesting
   Future<void> updateConfig() async {
     await globalState.safeRun(() async {
+      final sync = ref.read(coreStateSyncProvider);
+      final token = sync.patchStarted();
       final patchConfig = ref.read(patchClashConfigProvider);
       final shouldContinueSetup = await requestAdmin(patchConfig.tun.enable);
       if (!shouldContinueSetup) {
         await _restartCoreAfterAuthorization();
         return;
       }
+      if (token != sync.patchStarted()) return;
       final networkSetting = ref.read(networkSettingProvider);
-      final sync = ref.read(coreStateSyncProvider);
-      final token = sync.patchStarted();
       final seq = await _core.updateConfig(
         configPatchOf(
           _effectivePatchConfig(patchConfig),
@@ -500,14 +501,23 @@ class SetupAction extends _$SetupAction {
     );
   }
 
-  void adoptCoreGeneral(GeneralChange change) {
+  void adoptCoreGeneral(GeneralChange change, {bool fromSnapshot = false}) {
     if (Mode.values.asNameMap()[change.mode] case final mode?
         when mode != ref.read(patchClashConfigProvider).mode) {
       changeMode(mode);
     }
     final mixedPort = change.mixedPort;
     final refusedPort = mixedPort != null && !isUsableMixedPort(mixedPort);
-    final keptPort = ref.read(patchClashConfigProvider).mixedPort;
+    final saved = ref.read(patchClashConfigProvider);
+    final keptPort = saved.mixedPort;
+    final keys = saved.generalOverrideKeys;
+    final keepTcp = fromSnapshot && keys.contains(GeneralOverrideKey.tcpConcurrent);
+    final keepDelay = fromSnapshot && keys.contains(GeneralOverrideKey.unifiedDelay);
+    bool differs<T>(T? reported, T wanted) => reported != null && reported != wanted;
+    final repairSwitches =
+        (fromSnapshot && differs(change.findProcessMode, saved.findProcessMode.name)) ||
+        (keepTcp && differs(change.tcpConcurrent, saved.tcpConcurrent)) ||
+        (keepDelay && differs(change.unifiedDelay, saved.unifiedDelay));
     if (mixedPort != null && !refusedPort && mixedPort != keptPort) {
       commonPrint.log('mixed-port $keptPort -> $mixedPort from the Core');
     }
@@ -518,7 +528,7 @@ class SetupAction extends _$SetupAction {
             LogLevel.values.asNameMap()[change.logLevel] ?? state.logLevel,
         allowLan: change.allowLan ?? state.allowLan,
         mixedPort: refusedPort ? state.mixedPort : mixedPort ?? state.mixedPort,
-        findProcessMode: switch (change.findProcessMode) {
+        findProcessMode: switch (fromSnapshot ? null : change.findProcessMode) {
           null => state.findProcessMode,
           final name =>
             FindProcessMode.values.asNameMap()[name] ?? FindProcessMode.strict,
@@ -526,12 +536,18 @@ class SetupAction extends _$SetupAction {
         ipv6: overrides.contains(GeneralOverrideKey.ipv6)
             ? change.ipv6 ?? state.ipv6
             : state.ipv6,
-        tcpConcurrent: change.tcpConcurrent ?? state.tcpConcurrent,
-        unifiedDelay: change.unifiedDelay ?? state.unifiedDelay,
+        tcpConcurrent: keepTcp
+            ? state.tcpConcurrent
+            : change.tcpConcurrent ?? state.tcpConcurrent,
+        unifiedDelay: keepDelay
+            ? state.unifiedDelay
+            : change.unifiedDelay ?? state.unifiedDelay,
       );
     });
     if (refusedPort) {
       dialogs.showMixedPortReset(mixedPort, keptPort);
+    }
+    if (refusedPort || repairSwitches) {
       updateConfigDebounce();
     }
   }

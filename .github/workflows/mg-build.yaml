@@ -186,6 +186,8 @@ jobs:
             test/common/profile_grouping_test.dart \
             test/common/proxy_policy_test.dart \
             test/common/task_general_override_test.dart \
+            test/core/state_sync_test.dart \
+            test/manager/core_manager_test.dart \
             test/models/config_test.dart \
             test/providers/custom_import_test.dart \
             test/providers/managed_proxy_deletion_test.dart \

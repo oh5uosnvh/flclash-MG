@@ -24,7 +24,9 @@ final class SelectionWrite extends StateWrite {
 final class GeneralWrite extends StateWrite {
   final GeneralChange change;
 
-  const GeneralWrite(this.change);
+  final bool fromSnapshot;
+
+  const GeneralWrite(this.change, {this.fromSnapshot = false});
 }
 
 /// Orders `stateChanged` against a `config.general` baseline and the app's
@@ -89,7 +91,7 @@ class CoreStateSync {
       }
     }
     if (_patchDone >= _patchWanted && _ownPatch <= state.seq) {
-      writes.add(GeneralWrite(state.general));
+      writes.add(GeneralWrite(state.general, fromSnapshot: true));
     }
     final held = List.of(_held);
     _held.clear();

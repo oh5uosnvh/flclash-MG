@@ -99,7 +99,12 @@ for asset in "${assets[@]}"; do
     '{name: $name, digest: $digest, state: "uploaded"}'
 done > "$stage/expected-assets.jsonl"
 
-if [[ $tag == v0.9.5-rs.mg.6 ]]; then
+if [[ $tag == v0.9.5-rs.mg.7 ]]; then
+  cat > "$stage/release-notes.md" <<'NOTES'
+- 修复内核重连或重新应用配置后，统一延迟、TCP 并发、始终查找进程偶尔恢复为旧值的问题。
+- Android ARM64 延续 MG.6 的包名和正式签名，支持覆盖安装。另附 Windows x64 便携包。
+NOTES
+elif [[ $tag == v0.9.5-rs.mg.6 ]]; then
   cat > "$stage/release-notes.md" <<'NOTES'
 - 内置模板：初次打开停在半屏；点击输入框只展开到编辑档，键盘只调整输入区域。
 - 打开或关闭齿轮菜单时，编辑弹窗的位置与大小保持不变。
@@ -176,4 +181,6 @@ check_tag_commit
 gh release view "$tag" --repo "$host/$repo" --json databaseId,isDraft |
   jq -e --argjson id "$draft_id" '.databaseId == $id and .isDraft == true' >/dev/null ||
   fail 'the tag no longer resolves to the verified draft'
-gh release edit "$tag" --repo "$host/$repo" --draft=false --latest
+if [[ $tag != v0.9.5-rs.mg.7 ]]; then
+  gh release edit "$tag" --repo "$host/$repo" --draft=false --latest
+fi

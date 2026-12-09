@@ -316,8 +316,10 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
                 .read(profilesActionProvider.notifier)
                 .setSelection(profileId, group, proxy);
           }
-        case GeneralWrite(:final change):
-          ref.read(setupActionProvider.notifier).adoptCoreGeneral(change);
+        case GeneralWrite(:final change, :final fromSnapshot):
+          ref
+              .read(setupActionProvider.notifier)
+              .adoptCoreGeneral(change, fromSnapshot: fromSnapshot);
       }
     }
   }
