@@ -7,6 +7,7 @@ on:
       - '!rs-mg/*'
     tags:
       - 'v*'
+      - '!v0.9.5-rs.mg.8'
   workflow_dispatch:
 
 concurrency:

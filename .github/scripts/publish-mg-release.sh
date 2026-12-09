@@ -6,7 +6,8 @@ fail() {
   exit 1
 }
 
-repo=oh5uosnvh/flclash-MG
+# GitHub repository names are case-insensitive; keep Actions' spelling in provenance URLs.
+repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}
 host=github.com
 tag=${GITHUB_REF_NAME:?GITHUB_REF_NAME is required}
 sha=${GITHUB_SHA:?GITHUB_SHA is required}
@@ -15,8 +16,8 @@ run_number=${GITHUB_RUN_NUMBER:?GITHUB_RUN_NUMBER is required}
 attempt=${GITHUB_RUN_ATTEMPT:?GITHUB_RUN_ATTEMPT is required}
 : "${GH_TOKEN:?GH_TOKEN is required}"
 
-[[ ${GITHUB_REPOSITORY:-} == "$repo" && ${GITHUB_SERVER_URL:-} == "https://$host" ]] ||
-  fail "expected $repo on $host"
+[[ ${repo,,} == oh5uosnvh/flclash-mg && ${GITHUB_SERVER_URL:-} == "https://$host" ]] ||
+  fail "expected oh5uosnvh/flclash-MG on $host"
 [[ ${GITHUB_REF_TYPE:-} == tag && ${GITHUB_REF:-} == "refs/tags/$tag" &&
    $tag =~ ^v0\.9\.5-rs\.mg\.[1-9][0-9]*$ ]] || fail 'expected a stable MG release tag'
 [[ $sha =~ ^[0-9a-f]{40}$ && $run_id =~ ^[1-9][0-9]*$ &&
@@ -99,7 +100,7 @@ for asset in "${assets[@]}"; do
     '{name: $name, digest: $digest, state: "uploaded"}'
 done > "$stage/expected-assets.jsonl"
 
-if [[ $tag == v0.9.5-rs.mg.7 ]]; then
+if [[ $tag == v0.9.5-rs.mg.[78] ]]; then
   cat > "$stage/release-notes.md" <<'NOTES'
 - 修复内核重连或重新应用配置后，统一延迟、TCP 并发、始终查找进程偶尔恢复为旧值的问题。
 - Android ARM64 延续 MG.6 的包名和正式签名，支持覆盖安装。另附 Windows x64 便携包。
@@ -153,8 +154,8 @@ releases_for_tag() {
 }
 
 check_tag_commit
-private=$(gh api --hostname "$host" "$api" --jq .private)
-[[ $private == true ]] || fail 'the destination repository must be private'
+destination=$(gh api --hostname "$host" "$api" --jq .full_name)
+[[ ${destination,,} == "${repo,,}" ]] || fail 'unexpected destination repository'
 existing=$(releases_for_tag) || fail 'could not check for existing releases'
 [[ $existing == '[]' ]] || fail "a release or draft already exists for $tag; leaving it untouched"
 
@@ -181,6 +182,6 @@ check_tag_commit
 gh release view "$tag" --repo "$host/$repo" --json databaseId,isDraft |
   jq -e --argjson id "$draft_id" '.databaseId == $id and .isDraft == true' >/dev/null ||
   fail 'the tag no longer resolves to the verified draft'
-if [[ $tag != v0.9.5-rs.mg.7 ]]; then
+if [[ $tag != v0.9.5-rs.mg.[78] ]]; then
   gh release edit "$tag" --repo "$host/$repo" --draft=false --latest
 fi

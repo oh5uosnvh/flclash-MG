@@ -1,11 +1,9 @@
-name: MG private builds
+name: MG builds
 
 on:
   push:
-    branches:
-      - 'rs-mg/*'
     tags:
-      - 'v0.9.5-rs.mg.*'
+      - 'v0.9.5-rs.mg.8'
 
 permissions:
   contents: read
@@ -24,7 +22,13 @@ env:
 
 jobs:
   native:
-    if: github.repository == 'oh5uosnvh/flclash-MG' && github.event.repository.private
+    # Only the owner creating this exact release tag may start the signing pipeline.
+    if: &trusted_tag >-
+      github.repository == 'oh5uosnvh/flclash-MG' &&
+      github.event_name == 'push' && github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      github.ref == 'refs/tags/v0.9.5-rs.mg.8' &&
+      github.event.created && !github.event.deleted && !github.event.forced
     name: Concord protocol and profile tests
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -33,7 +37,7 @@ jobs:
       patch_sha: ${{ steps.core.outputs.patch_sha }}
       fixture_sha: ${{ steps.core.outputs.fixture_sha }}
     steps:
-      - name: Checkout private app
+      - name: Checkout MG app
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -93,6 +97,7 @@ jobs:
 
   package:
     name: Package ${{ matrix.target }}
+    if: *trusted_tag
     needs: native
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -108,7 +113,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Checkout private app
+      - name: Checkout MG app
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -228,7 +233,7 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then release_args=(--env stable --tag "$GITHUB_REF_NAME"); fi
           dart tool/package.dart windows --mg --arch amd64 --targets zip --build-number "$GITHUB_RUN_NUMBER" "${release_args[@]}"
           python .github/scripts/verify-mg-package.py windows-x64
-      - name: Upload validated private artifact
+      - name: Upload validated MG artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: FlClash-MG-${{ matrix.target }}-${{ github.run_number }}-${{ github.run_attempt }}
@@ -239,7 +244,7 @@ jobs:
 
   publish:
     name: Publish stable MG release
-    if: github.repository == 'oh5uosnvh/flclash-MG' && github.event.repository.private && github.ref_type == 'tag'
+    if: *trusted_tag
     needs: [native, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -250,7 +255,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Download validated private artifacts
+      - name: Download validated MG artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: FlClash-MG-*-${{ github.run_number }}-${{ github.run_attempt }}
