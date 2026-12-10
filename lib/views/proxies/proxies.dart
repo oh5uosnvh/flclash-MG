@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/common/proxy_policy_scope.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
@@ -302,8 +303,25 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
     final labels = ManagedProfileLabels(context);
     final editableProfile = profile?.canEditProxyNodes == true ? profile : null;
     final editableId = editableProfile?.id;
-    final customSortEnabled = ref.watch(customProxySortEnabledProvider);
-    final customFilterEnabled = ref.watch(customProxyFilterEnabledProvider);
+    PopupMenuItem policyItem(ProxyPolicyKind kind, String label) {
+      final scope = ref.watch(proxyPolicyScopeProvider(kind)).value;
+      final id = profile?.id;
+      final checked = scope?.enabled(id) ?? false;
+      return PopupMenuItem(
+        label: label,
+        checked: checked,
+        onPressed: scope == null || (!scope.global && id == null)
+            ? null
+            : () => unawaited(
+                globalState.safeRun<void>(
+                  () => ref
+                      .read(profilesActionProvider.notifier)
+                      .setProxyPolicyEnabled(kind, !checked, profileId: id),
+                ),
+              ),
+      );
+    }
+
     return [
       _optionsMenuItem(
         glyph: AppGlyphs.appsList,
@@ -391,28 +409,8 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
         label: labels.custom,
         section: const PopupMenuSection(),
         subItems: [
-          PopupMenuItem(
-            label: labels.customSort,
-            checked: customSortEnabled,
-            onPressed: () => unawaited(
-              globalState.safeRun<void>(
-                () => ref
-                    .read(profilesActionProvider.notifier)
-                    .setCustomProxySortEnabled(!customSortEnabled),
-              ),
-            ),
-          ),
-          PopupMenuItem(
-            label: labels.customFilter,
-            checked: customFilterEnabled,
-            onPressed: () => unawaited(
-              globalState.safeRun<void>(
-                () => ref
-                    .read(profilesActionProvider.notifier)
-                    .setCustomProxyFilterEnabled(!customFilterEnabled),
-              ),
-            ),
-          ),
+          policyItem(ProxyPolicyKind.sort, labels.customSort),
+          policyItem(ProxyPolicyKind.filter, labels.customFilter),
         ],
       ),
       PopupMenuItem(

@@ -683,7 +683,7 @@ class SetupAction extends _$SetupAction {
     );
     final appendSystemDns = networkSetting.appendSystemDns;
     final isCustom = setupState.profileType == ProfileType.custom;
-    final filter = await ref.read(proxyKeywordFilterProvider.future);
+    final filter = await ref.read(proxyKeywordFilterProvider(profileId).future);
     final removed = profileId == null
         ? const <String, Set<String>>{}
         : await ref.read(proxyGroupRemovalsProvider(profileId).future);

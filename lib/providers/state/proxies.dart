@@ -1,25 +1,33 @@
 part of '../state.dart';
 
-final _customProxySortSetting = FutureProvider<bool>(
-  (ref) async => await preferences.getManagedSetting('sortEnabled') == 'true',
-);
-final _customProxyFilterSetting = FutureProvider<bool>(
-  (ref) async => await preferences.getManagedSetting('filterEnabled') == 'true',
-);
+final proxyPolicyScopeProvider =
+    FutureProvider.family<ProxyPolicyScope, ProxyPolicyKind>(
+      (ref, kind) => ProxyPolicyScope.load(kind, preferences.getManagedSetting),
+    );
+
+bool _currentPolicyEnabled(Ref ref, ProxyPolicyKind kind) {
+  final id = ref.watch(currentProfileIdProvider);
+  return ref.watch(proxyPolicyScopeProvider(kind)).value?.enabled(id) ?? false;
+}
 
 final customProxySortEnabledProvider = Provider<bool>(
-  (ref) => ref.watch(_customProxySortSetting).value ?? false,
+  (ref) => _currentPolicyEnabled(ref, ProxyPolicyKind.sort),
 );
 final customProxyFilterEnabledProvider = Provider<bool>(
-  (ref) => ref.watch(_customProxyFilterSetting).value ?? false,
+  (ref) => _currentPolicyEnabled(ref, ProxyPolicyKind.filter),
 );
 
-final proxyKeywordFilterProvider = FutureProvider<ProxyNameFilter>((ref) async {
-  final enabled = await ref.watch(_customProxyFilterSetting.future);
-  return ProxyNameFilter(
-    enabled ? await preferences.getManagedSetting('filter') ?? '' : '',
-  );
-});
+final proxyKeywordFilterProvider = FutureProvider.autoDispose
+    .family<ProxyNameFilter, int?>((ref, id) async {
+      final scope = await ref.watch(
+        proxyPolicyScopeProvider(ProxyPolicyKind.filter).future,
+      );
+      return ProxyNameFilter(
+        scope.enabled(id)
+            ? await preferences.getManagedSetting('filter') ?? ''
+            : '',
+      );
+    });
 
 String proxyRemovedSettingKey(int id) => 'groupRemovals.$id';
 
@@ -51,8 +59,7 @@ final proxyGroupRemovalsProvider = FutureProvider.autoDispose
     });
 
 void invalidateCustomProxyPolicy(Ref ref) {
-  ref.invalidate(_customProxyFilterSetting);
-  ref.invalidate(_customProxySortSetting);
+  ref.invalidate(proxyPolicyScopeProvider);
   ref.invalidate(proxyKeywordFilterProvider);
   ref.invalidate(customProxyRanksProvider);
 }
@@ -69,7 +76,7 @@ final customProxyRanksProvider = FutureProvider<Map<String, int>>((ref) async {
 final policyGroupsProvider = Provider<List<Group>>((ref) {
   final groups = ref.watch(groupsProvider);
   final profileId = ref.watch(currentProfileIdProvider);
-  final filter = ref.watch(proxyKeywordFilterProvider).value;
+  final filter = ref.watch(proxyKeywordFilterProvider(profileId)).value;
   final removed = profileId == null
       ? null
       : ref.watch(proxyGroupRemovalsProvider(profileId)).value;

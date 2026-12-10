@@ -163,6 +163,26 @@ void main() {
     expect(container.read(currentProfileIdProvider), profiles[5].id);
   });
 
+  testWidgets('search folds styled labels without changing regex operators', (
+    tester,
+  ) async {
+    final profiles = [
+      Profile.normal(label: '𝒞𝓸𝕜𝖊ℂℓ𝑜𝓊𝒹'),
+      Profile.normal(label: 'CokeCloud.7'),
+      Profile.normal(label: 'CokeCloudX7'),
+      Profile.normal(label: 'CokeCloud.π'),
+    ];
+    await _pumpProfiles(tester, profiles);
+    await _tap(tester, _search);
+
+    await _query(tester, r'^cokecloud$');
+    _expectCards([profiles[0]]);
+    await _query(tester, r'^ＣｏｋｅCloud．\d$');
+    _expectCards([profiles[1]]);
+    await _query(tester, r'^ＣｏｋｅCloud．\D$');
+    _expectCards([profiles[3]]);
+  });
+
   testWidgets('invalid and empty regex states recover on clear and close', (
     tester,
   ) async {

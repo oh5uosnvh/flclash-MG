@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/common/proxy_policy_scope.dart';
 import 'package:fl_clash/core/core.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
@@ -2676,6 +2677,42 @@ void main() {
       expect(config['mode'], 'rule');
       expect(config['rules'], isEmpty);
       expect(config.containsKey('proxies'), isFalse);
+    });
+
+    test('builds the requested profile with its own keyword policy', () async {
+      await mockPreferences();
+      addTearDown(mockPreferences);
+      final scoped = ProviderContainer(
+        overrides: [
+          currentProfileIdProvider.overrideWithBuild((_, _) => 11),
+          coreHandlerProvider.overrideWithValue(coreMocks().controller),
+        ],
+      );
+      addTearDown(scoped.dispose);
+      final action = scoped.read(profilesActionProvider.notifier);
+      await action.writeManagedSetting('filter', 'sample');
+      await action.setProxyPolicyEnabled(
+        ProxyPolicyKind.filter,
+        true,
+        profileId: 22,
+      );
+      Future<bool> hasPolicy(int id) async {
+        final built = await scoped
+            .read(setupActionProvider.notifier)
+            .getProfile(
+              setupState: nullProfileSetupState.copyWith(
+                profileId: id,
+                profileType: ProfileType.custom,
+              ),
+              patchConfig: const PatchClashConfig(),
+            );
+        return (loadYaml(built.yaml) as YamlMap).containsKey(
+          'mg-global-exclude-filter',
+        );
+      }
+
+      expect(await hasPolicy(22), isTrue);
+      expect(await hasPolicy(11), isFalse);
     });
 
     test('a provider a custom profile names carries its options', () async {

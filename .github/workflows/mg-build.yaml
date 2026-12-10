@@ -3,7 +3,7 @@ name: MG builds
 on:
   push:
     tags:
-      - 'v0.9.5-rs.mg.9'
+      - 'v0.9.5-rs.mg.10'
 
 permissions:
   contents: read
@@ -27,7 +27,7 @@ jobs:
       github.repository == 'oh5uosnvh/flclash-MG' &&
       github.event_name == 'push' && github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner &&
-      github.ref == 'refs/tags/v0.9.5-rs.mg.9' &&
+      github.ref == 'refs/tags/v0.9.5-rs.mg.10' &&
       github.event.created && !github.event.deleted && !github.event.forced
     name: Concord protocol and profile tests
     runs-on: ubuntu-24.04
@@ -189,6 +189,7 @@ jobs:
             test/common/managed_node_input_test.dart \
             test/common/managed_profile_test.dart \
             test/common/profile_grouping_test.dart \
+            test/common/profile_search_test.dart \
             test/common/proxy_policy_test.dart \
             test/common/task_general_override_test.dart \
             test/core/state_sync_test.dart \
@@ -208,6 +209,8 @@ jobs:
             test/widgets/proxy_bulk_actions_test.dart \
             test/widgets/proxy_card_focus_test.dart \
             test/widgets/sheet_cover_test.dart
+          flutter test --no-pub test/providers/setup_action_test.dart \
+            --plain-name 'builds the requested profile with its own keyword policy'
           flutter test --no-pub test/widgets/uncovered_views_test.dart \
             --plain-name 'proxy overflow keeps its timeout actions reachable'
       - name: Build and verify Android APK

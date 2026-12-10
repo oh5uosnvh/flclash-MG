@@ -137,10 +137,10 @@ class ProxiesAction extends _$ProxiesAction {
     if (name.isEmpty || reservedCustomProxyNames.contains(name)) return true;
     final groups = ref.read(groupsProvider);
     if (groups.getGroup(name) != null) return true;
-    if (ref.read(proxyKeywordFilterProvider).value?.matches(name) == true) {
+    final id = ref.read(currentProfileIdProvider);
+    if (ref.read(proxyKeywordFilterProvider(id)).value?.matches(name) == true) {
       return false;
     }
-    final id = ref.read(currentProfileIdProvider);
     return id == null ||
         !(ref
                 .read(proxyGroupRemovalsProvider(id))
@@ -417,7 +417,7 @@ class ProxiesAction extends _$ProxiesAction {
     final fallbackUrls = [
       for (final batch in batches) ref.read(realTestUrlProvider(batch.testUrl)),
     ];
-    final filter = await ref.read(proxyKeywordFilterProvider.future);
+    final filter = await ref.read(proxyKeywordFilterProvider(profileId).future);
     final removed = profileId == null
         ? const <String, Set<String>>{}
         : await ref.read(proxyGroupRemovalsProvider(profileId).future);

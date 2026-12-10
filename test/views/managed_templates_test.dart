@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:prism_ui/sheet_header.dart';
+import 'package:prism_ui/switch.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../helpers/glyph_finders.dart';
@@ -69,6 +70,20 @@ void main() {
         );
         expect(save.hitTestable(), findsOneWidget);
         expect(gear.hitTestable(), findsOneWidget);
+        final scope = find.byType(Switch);
+        if (title == '自定义排序' || title == '自定义过滤') {
+          expect(find.text('应用于全局配置'), findsOneWidget);
+          expect(
+            tester.getTopLeft(scope).dy,
+            greaterThanOrEqualTo(tester.getBottomLeft(header).dy),
+          );
+          expect(
+            tester.getBottomLeft(scope).dy,
+            lessThan(tester.getTopLeft(field).dy),
+          );
+        } else {
+          expect(scope, findsNothing);
+        }
         final initialBar = tester.getRect(header);
         await tester.tap(gear);
         await tester.pumpAndSettle();
@@ -231,6 +246,51 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  for (final title in ['自定义排序', '自定义过滤']) {
+    testWidgets('$title saves its own scope and discards cancelled edits', (
+      tester,
+    ) async {
+      const size = Size(390, 750);
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      SharedPreferences.setMockInitialValues({});
+      await tester.runAsync(preferences.rebind);
+      await tester.pumpWidget(
+        TestApp(
+          locale: const Locale('zh'),
+          overrides: [viewSizeProvider.overrideWithBuild((_, _) => size)],
+          child: const ManagedTemplatesView(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Future<void> open(String name) async {
+        await tester.tap(find.text(name));
+        await tester.pumpAndSettle();
+      }
+
+      final toggle = find.byType(Switch);
+      await open(title);
+      expect(tester.widget<Switch>(toggle).value, isFalse);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byGlyph(AppGlyphs.close));
+      await tester.pumpAndSettle();
+      await open(title);
+      expect(tester.widget<Switch>(toggle).value, isFalse);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byGlyph(AppGlyphs.check));
+      await tester.pumpAndSettle();
+      await open(title);
+      expect(tester.widget<Switch>(toggle).value, isTrue);
+      await tester.tap(find.byGlyph(AppGlyphs.close));
+      await tester.pumpAndSettle();
+      await open(title == '自定义过滤' ? '自定义排序' : '自定义过滤');
+      expect(tester.widget<Switch>(toggle).value, isFalse);
+    });
+  }
 
   testWidgets(
     'the custom filter starts empty and saves literal keyword lines',

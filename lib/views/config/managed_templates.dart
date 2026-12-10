@@ -7,6 +7,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/common/managed_conversion_runtime.dart';
 import 'package:fl_clash/common/managed_profile.dart';
+import 'package:fl_clash/common/proxy_policy_scope.dart';
 import 'package:fl_clash/features/form/custom_issue.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
@@ -55,6 +56,12 @@ enum _ManagedSetting {
   sort,
   filter,
   script;
+
+  ProxyPolicyKind? get policy => switch (this) {
+    sort => ProxyPolicyKind.sort,
+    filter => ProxyPolicyKind.filter,
+    _ => null,
+  };
 
   String label(ManagedProfileLabels labels) => switch (this) {
     template => labels.template,
@@ -117,6 +124,7 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
   final _focus = FocusNode();
   bool _busy = false;
   bool _loaded = false;
+  bool? _global;
   String? _error;
 
   bool get _isScript => widget.setting == _ManagedSetting.script;
@@ -144,8 +152,15 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
     _busy = true;
     final action = ref.read(profilesActionProvider.notifier);
     try {
-      final text = await action.readManagedSetting(widget.setting.name);
+      final kind = widget.setting.policy;
+      final (text, scope) = await (
+        action.readManagedSetting(widget.setting.name),
+        kind == null
+            ? Future<ProxyPolicyScope?>.value()
+            : ref.read(proxyPolicyScopeProvider(kind).future),
+      ).wait;
       if (!mounted) return;
+      _global = scope?.global;
       _controller.text = text;
       _loaded = true;
       _error = null;
@@ -224,7 +239,11 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
       _error = null;
     });
     try {
-      await action.writeManagedSetting(widget.setting.name, _controller.text);
+      await action.writeManagedSetting(
+        widget.setting.name,
+        _controller.text,
+        global: _global,
+      );
       if (mounted && route?.isCurrent == true) Navigator.of(context).pop();
     } catch (_) {
       if (mounted) {
@@ -349,6 +368,14 @@ class _ManagedTemplateFormState extends ConsumerState<_ManagedTemplateForm> {
                 ),
                 children: [
                   ErrorBanner(message: _error),
+                  if (_global case final value?)
+                    ListItem.toggle(
+                      title: Text(labels.applyToGlobal),
+                      value: value,
+                      onChanged: _busy
+                          ? null
+                          : (next) => setState(() => _global = next),
+                    ),
                   TextField(
                     controller: _controller,
                     focusNode: _focus,

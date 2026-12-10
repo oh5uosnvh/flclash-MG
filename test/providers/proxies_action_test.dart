@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:drift/native.dart';
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/common/proxy_policy_scope.dart';
 import 'package:fl_clash/core/core.dart';
 import 'package:fl_clash/database/database.dart' as db;
 import 'package:fl_clash/enum/enum.dart';
@@ -21,6 +22,7 @@ import 'package:mocktail/mocktail.dart';
 import 'package:riverpod/riverpod.dart';
 
 import '../helpers/core_mocks.dart';
+import '../helpers/preferences.dart';
 import '../helpers/test_profiles.dart';
 
 const _testUrl = 'http://delay.test';
@@ -450,6 +452,31 @@ void main() {
 
       expect(container.read(delayDataSourceProvider)[_testUrl]?['HK-01'], null);
       expect(container.read(pendingDelayTestsProvider), isEmpty);
+    });
+
+    test('tests a locally filtered node only in the other profile', () async {
+      await mockPreferences();
+      addTearDown(mockPreferences);
+      final container = _delayContainer(
+        () => buildContainer(profile: _selectedProfile('HK-01')),
+      );
+      final current = container.listen(currentProfileIdProvider, (_, _) {});
+      addTearDown(current.close);
+      final action = container.read(profilesActionProvider.notifier);
+      await action.writeManagedSetting('filter', 'HK');
+      await action.setProxyPolicyEnabled(
+        ProxyPolicyKind.filter,
+        true,
+        profileId: 1,
+      );
+      when(() => _delayCall(mocks.api, 'HK-01', _testUrl)).thenAnswer(
+        (_) async => const DelayResult(name: 'HK-01', url: _testUrl, value: 10),
+      );
+      await actionOf(container).proxyDelayTest(_proxy);
+      verifyNever(() => _delayCall(mocks.api));
+      container.read(currentProfileIdProvider.notifier).value = 2;
+      await actionOf(container).proxyDelayTest(_proxy);
+      verify(() => _delayCall(mocks.api, 'HK-01', _testUrl)).called(1);
     });
 
     test('does nothing when the resolved proxy name is empty', () async {

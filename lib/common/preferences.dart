@@ -153,8 +153,10 @@ class Preferences {
     return store?.getString('managedProfile.$key');
   }
 
-  Future<bool> setManagedSetting(String key, String text) async {
+  Future<bool> setManagedSetting(String key, String? text) async {
     final store = await _store.value;
+    if (text == null)
+      return await store?.remove('managedProfile.$key') ?? false;
     return await store?.setString('managedProfile.$key', text) ?? false;
   }
 

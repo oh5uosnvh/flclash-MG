@@ -1,4 +1,5 @@
 import 'package:fl_clash/common/preferences.dart';
+import 'package:fl_clash/common/proxy_policy_scope.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
@@ -16,6 +17,13 @@ const _groups = [
   Group(name: 'A', type: GroupType.Selector, all: [_jp, _hk, _ad, _direct]),
   Group(name: 'B', type: GroupType.Selector, all: [_hk]),
 ];
+
+class _RejectOnce extends SetupAction {
+  var applies = 0;
+
+  @override
+  Future<bool> fullSetup() async => ++applies > 1;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -70,30 +78,148 @@ void main() {
     });
   }
 
-  test('filter keywords only apply after the opt-in switch is set', () async {
-    final container = ProviderContainer();
-    addTearDown(container.dispose);
-    final action = container.read(profilesActionProvider.notifier);
-    await action.writeManagedSetting('filter', '[Ad]');
-    expect(
-      (await container.read(
-        proxyKeywordFilterProvider.future,
-      )).matches(_ad.name),
-      isFalse,
+  ProviderContainer build(int id) {
+    final container = ProviderContainer(
+      overrides: [
+        currentProfileIdProvider.overrideWithBuild((_, _) => id),
+        groupsProvider.overrideWithBuild((_, _) => _groups),
+      ],
     );
-    await action.setCustomProxyFilterEnabled(true);
+    addTearDown(container.dispose);
+    return container;
+  }
+
+  test('a failed filter apply restores both scope and keyword text', () async {
+    final setup = _RejectOnce();
+    final c = ProviderContainer(
+      overrides: [
+        currentProfileIdProvider.overrideWithBuild((_, _) => 5),
+        initProvider.overrideWithBuild((_, _) => true),
+        setupActionProvider.overrideWith(() => setup),
+      ],
+    );
+    addTearDown(c.dispose);
+    await preferences.setManagedSetting('filterEnabled', 'true');
+    await preferences.setManagedSetting('filter', 'old');
+    final action = c.read(profilesActionProvider.notifier);
+    await expectLater(
+      action.writeManagedSetting('filter', 'new', global: false),
+      throwsFormatException,
+    );
+    expect(setup.applies, 2);
+    expect(await preferences.getManagedSetting('filter'), 'old');
     expect(
-      (await container.read(
-        proxyKeywordFilterProvider.future,
-      )).matches(_ad.name),
+      await preferences.getManagedSetting(ProxyPolicyKind.filter.scopeKey),
+      isNull,
+    );
+    expect(
+      (await c.read(proxyKeywordFilterProvider(8).future)).matches('old'),
       isTrue,
     );
-    await action.setCustomProxyFilterEnabled(false);
-    expect(
-      (await container.read(
-        proxyKeywordFilterProvider.future,
-      )).matches(_ad.name),
-      isFalse,
-    );
   });
+
+  for (final kind in ProxyPolicyKind.values) {
+    test(
+      '${kind.name} keeps local choices and shares with future profiles',
+      () async {
+        final first = build(5);
+        final current = first.listen(currentProfileIdProvider, (_, _) {});
+        addTearDown(current.close);
+        final action = first.read(profilesActionProvider.notifier);
+        final text = await action.readManagedSetting(kind.name);
+        final other = kind == ProxyPolicyKind.sort
+            ? ProxyPolicyKind.filter
+            : ProxyPolicyKind.sort;
+        Future<ProxyPolicyScope> read() =>
+            first.read(proxyPolicyScopeProvider(kind).future);
+        Future<void> set(bool value) => action.setProxyPolicyEnabled(
+          kind,
+          value,
+          profileId: first.read(currentProfileIdProvider),
+        );
+        final enabled = kind == ProxyPolicyKind.sort
+            ? customProxySortEnabledProvider
+            : customProxyFilterEnabledProvider;
+        expect((await read()).global, isFalse);
+        await set(true);
+        expect((await read()).enabled(5), isTrue);
+        expect(first.read(enabled), isTrue);
+        first.read(currentProfileIdProvider.notifier).value = 8;
+        expect(first.read(enabled), isFalse);
+        first.read(currentProfileIdProvider.notifier).value = 5;
+        await action.writeManagedSetting(kind.name, text, global: true);
+        final shared = await read();
+        expect(shared.enabled(8), isTrue);
+        expect(shared.enabled(99), isTrue);
+        expect(
+          (await first.read(proxyPolicyScopeProvider(other).future)).global,
+          isFalse,
+        );
+        first.read(currentProfileIdProvider.notifier).value = 8;
+        await set(false);
+        expect((await read()).enabled(5), isFalse);
+        final reopened = build(99);
+        final restored = await reopened.read(
+          proxyPolicyScopeProvider(kind).future,
+        );
+        expect(restored.global, isTrue);
+        expect(restored.enabled(99), isFalse);
+        await reopened
+            .read(profilesActionProvider.notifier)
+            .writeManagedSetting(kind.name, text, global: false);
+        final locals = await reopened.read(
+          proxyPolicyScopeProvider(kind).future,
+        );
+        expect(locals.enabled(5), isTrue);
+        expect(locals.enabled(8), isFalse);
+        expect(locals.enabled(99), isFalse);
+      },
+    );
+    for (final legacy in [true, false]) {
+      test(
+        '${kind.name} retains the legacy global $legacy across migration',
+        () async {
+          await preferences.setManagedSetting(kind.legacyKey, '$legacy');
+          final container = build(5);
+          final initial = await container.read(
+            proxyPolicyScopeProvider(kind).future,
+          );
+          expect(initial.global, isTrue);
+          expect(initial.enabled(8), legacy);
+          await container
+              .read(profilesActionProvider.notifier)
+              .setProxyPolicyEnabled(kind, !legacy, profileId: 5);
+          final restored = await build(
+            8,
+          ).read(proxyPolicyScopeProvider(kind).future);
+          expect(restored.global, isTrue);
+          expect(restored.enabled(8), !legacy);
+        },
+      );
+    }
+  }
+
+  test(
+    'keyword filtering resolves the requested profile, not the active one',
+    () async {
+      final container = build(5);
+      final action = container.read(profilesActionProvider.notifier);
+      await action.writeManagedSetting('filter', '[Ad]');
+      Future<bool> hidden(int id) async => (await container.read(
+        proxyKeywordFilterProvider(id).future,
+      )).matches(_ad.name);
+      expect(await hidden(5), isFalse);
+      await action.setProxyPolicyEnabled(
+        ProxyPolicyKind.filter,
+        true,
+        profileId: 5,
+      );
+      expect(await hidden(5), isTrue);
+      expect(await hidden(8), isFalse);
+      await action.writeManagedSetting('filter', '[Ad]', global: true);
+      expect(await hidden(8), isTrue);
+      await action.writeManagedSetting('filter', '[Ad]', global: false);
+      expect(await hidden(8), isFalse);
+    },
+  );
 }

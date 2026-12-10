@@ -42,8 +42,9 @@ extension ManagedProfilesAction on ProfilesAction {
 
   Future<void> writeManagedSetting(
     String key,
-    String text,
-  ) => _managedWrites.run(() async {
+    String text, {
+    bool? global,
+  }) => _managedWrites.run(() async {
     if (key == 'filter') {
       _requireManagedSize(text);
       if (ProxyNameFilter(
@@ -52,11 +53,7 @@ extension ManagedProfilesAction on ProfilesAction {
           16000) {
         throw const FormatException('The proxy filter is too long.');
       }
-      await _writeProxyPolicySetting(
-        key,
-        text,
-        reapply: await preferences.getManagedSetting('filterEnabled') == 'true',
-      );
+      await _writePolicyTemplate(ProxyPolicyKind.filter, text, global);
       return;
     }
     if (key == 'script') {
@@ -83,13 +80,16 @@ extension ManagedProfilesAction on ProfilesAction {
     if (key == 'template') {
       await _validateManagedYaml(buildManagedProfileYaml(settings: settings));
     }
+    if (key == 'sort') {
+      await _writePolicyTemplate(ProxyPolicyKind.sort, value, global);
+      return;
+    }
     if (!await preferences.setManagedSetting(key, value)) {
       throw const FormatException('Could not save template settings.');
     }
     if (key == 'regions' || key == 'flags') {
       _managedRef.invalidate(importedRegionMappingProvider);
     }
-    if (key == 'sort') _managedRef.invalidate(customProxyRanksProvider);
   });
 
   Future<int> createManagedProfile(String label) =>

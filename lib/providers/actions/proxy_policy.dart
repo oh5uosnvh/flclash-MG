@@ -1,54 +1,105 @@
 part of '../action.dart';
 
 extension ProxyPolicyAction on ProfilesAction {
-  Future<void> setCustomProxySortEnabled(bool enabled) => _managedWrites.run(
-    () => _writeProxyPolicySetting('sortEnabled', '$enabled', reapply: false),
-  );
+  Future<void> setProxyPolicyEnabled(
+    ProxyPolicyKind kind,
+    bool enabled, {
+    required int? profileId,
+  }) {
+    return _managedWrites.run(() async {
+      final before = await ProxyPolicyScope.load(
+        kind,
+        preferences.getManagedSetting,
+      );
+      final after = before.withEnabled(enabled, profileId);
+      if (identical(before, after)) return;
+      await _writePolicySettings(
+        {kind.scopeKey: after.encode()},
+        reapply: () {
+          final id = _managedRef.read(currentProfileIdProvider);
+          return kind == ProxyPolicyKind.filter &&
+              before.enabled(id) != after.enabled(id);
+        },
+      );
+    });
+  }
 
-  Future<void> setCustomProxyFilterEnabled(bool enabled) => _managedWrites.run(
-    () => _writeProxyPolicySetting('filterEnabled', '$enabled', reapply: true),
-  );
+  Future<void> _writePolicyTemplate(
+    ProxyPolicyKind kind,
+    String text,
+    bool? global,
+  ) async {
+    final before = await ProxyPolicyScope.load(
+      kind,
+      preferences.getManagedSetting,
+    );
+    final after = global == null
+        ? before
+        : before.withGlobal(global, _managedRef.read(currentProfileIdProvider));
+    final textChanged =
+        text != (await preferences.getManagedSetting(kind.name) ?? '');
+    await _writePolicySettings(
+      {
+        kind.name: text,
+        if (!identical(before, after)) kind.scopeKey: after.encode(),
+      },
+      reapply: () {
+        final id = _managedRef.read(currentProfileIdProvider);
+        return kind == ProxyPolicyKind.filter &&
+            (before.enabled(id) != after.enabled(id) ||
+                (after.enabled(id) && textChanged));
+      },
+    );
+  }
 
-  Future<void> _writeProxyPolicySetting(
-    String key,
-    String value, {
-    required bool reapply,
-    int? profileId,
+  Future<void> _writePolicySettings(
+    Map<String, String> changes, {
+    required bool Function() reapply,
+    int? removalProfileId,
   }) async {
-    final previous = await preferences.getManagedSetting(key);
-    if (value == previous) return;
-    if (profileId != null) _requireCurrentProxyGroupProfile(profileId);
-    if (!await preferences.setManagedSetting(key, value)) {
-      throw const FormatException('Could not save proxy settings.');
-    }
+    final previous = <String, String?>{};
     void invalidate() {
-      if (profileId == null) {
+      if (removalProfileId == null) {
         invalidateCustomProxyPolicy(_managedRef);
       } else {
-        _managedRef.invalidate(proxyGroupRemovalsProvider(profileId));
+        _managedRef.invalidate(proxyGroupRemovalsProvider(removalProfileId));
       }
     }
 
-    if (reapply) {
+    var applied = false;
+    try {
+      for (final entry in changes.entries) {
+        final old = await preferences.getManagedSetting(entry.key);
+        if (old == entry.value) continue;
+        if (removalProfileId != null)
+          _requireCurrentProxyGroupProfile(removalProfileId);
+        previous[entry.key] = old;
+        if (!await preferences.setManagedSetting(entry.key, entry.value)) {
+          throw const FormatException('Could not save proxy settings.');
+        }
+      }
+      if (previous.isEmpty) return;
+      invalidate();
+      if (!reapply()) return;
       _managedRef.read(proxiesActionProvider.notifier).cancelDelayTests();
+      if (!_managedRef.read(initProvider)) return;
+      applied = true;
+      if (!await _managedRef.read(setupActionProvider.notifier).fullSetup()) {
+        throw const FormatException('Could not apply proxy settings.');
+      }
+    } catch (_) {
+      for (final entry in previous.entries.toList().reversed) {
+        if (!await preferences.setManagedSetting(entry.key, entry.value)) {
+          throw const FormatException(
+            'Could not restore the prior proxy settings.',
+          );
+        }
+      }
+      invalidate();
+      if (applied)
+        await _managedRef.read(setupActionProvider.notifier).fullSetup();
+      rethrow;
     }
-    invalidate();
-    if (!reapply ||
-        !_managedRef.read(initProvider) ||
-        (profileId != null &&
-            _managedRef.read(currentProfileIdProvider) != profileId)) {
-      return;
-    }
-    final setup = _managedRef.read(setupActionProvider.notifier);
-    if (await setup.fullSetup()) return;
-    if (!await preferences.setManagedSetting(key, previous ?? '')) {
-      throw const FormatException(
-        'Could not restore the prior proxy settings.',
-      );
-    }
-    invalidate();
-    await setup.fullSetup();
-    throw const FormatException('Could not apply proxy settings.');
   }
 
   void _requireCurrentProxyGroupProfile(int id) {
@@ -69,7 +120,9 @@ extension ProxyPolicyAction on ProfilesAction {
     bool timeoutsOnly = false,
   }) async {
     _requireCurrentProxyGroupProfile(id);
-    final filter = await _managedRef.read(proxyKeywordFilterProvider.future);
+    final filter = await _managedRef.read(
+      proxyKeywordFilterProvider(id).future,
+    );
     final removed = await _managedRef.read(
       proxyGroupRemovalsProvider(id).future,
     );
@@ -120,13 +173,14 @@ extension ProxyPolicyAction on ProfilesAction {
       ...previous,
       groupName: {...?previous[groupName], ...names},
     };
-    await _writeProxyPolicySetting(
-      proxyRemovedSettingKey(id),
-      jsonEncode({
-        for (final entry in next.entries) entry.key: entry.value.toList(),
-      }),
-      reapply: true,
-      profileId: id,
+    await _writePolicySettings(
+      {
+        proxyRemovedSettingKey(id): jsonEncode({
+          for (final entry in next.entries) entry.key: entry.value.toList(),
+        }),
+      },
+      reapply: () => _managedRef.read(currentProfileIdProvider) == id,
+      removalProfileId: id,
     );
   });
 }

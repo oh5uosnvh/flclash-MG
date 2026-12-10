@@ -62,24 +62,16 @@ class ProfilesView extends ConsumerStatefulWidget {
 
 class _ProfilesViewState extends ConsumerState<ProfilesView> {
   bool _isUpdating = false;
-  RegExp? _profilePattern;
+  ProfileSearchPattern? _profilePattern;
   bool _invalidPattern = false;
   final _gridKey = GlobalKey<_ProfilesGridState>();
   late final _searchState = AppBarSearchState(onSearch: _searchProfiles);
 
   void _searchProfiles(String query) {
-    RegExp? pattern;
-    var invalid = false;
-    if (query.isNotEmpty) {
-      try {
-        pattern = RegExp(query, caseSensitive: false, unicode: true);
-      } on FormatException {
-        invalid = true;
-      }
-    }
+    final pattern = query.isEmpty ? null : ProfileSearchPattern.tryParse(query);
     setState(() {
       _profilePattern = pattern;
-      _invalidPattern = invalid;
+      _invalidPattern = query.isNotEmpty && pattern == null;
     });
     _gridKey.currentState?.scrollToTop();
   }

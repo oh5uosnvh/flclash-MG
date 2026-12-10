@@ -13,6 +13,7 @@ import 'package:fl_clash/common/managed_node_input.dart';
 import 'package:fl_clash/common/managed_profile.dart';
 import 'package:fl_clash/common/mitm_module_file.dart';
 import 'package:fl_clash/common/proxy_policy.dart';
+import 'package:fl_clash/common/proxy_policy_scope.dart';
 import 'package:fl_clash/common/release_asset.dart';
 import 'package:fl_clash/core/core.dart';
 import 'package:fl_clash/database/database.dart';

@@ -16,6 +16,7 @@ class ManagedProfileLabels {
   String get custom => _zh ? '自定义' : 'Custom';
   String get customSort => _zh ? '自定义排列' : 'Custom sort';
   String get customFilter => _zh ? '自定义过滤' : 'Custom filter';
+  String get applyToGlobal => _zh ? '应用于全局配置' : 'Apply to all profiles';
   String get filterInstructions => _zh
       ? '每行一个关键词，按原文匹配，不区分大小写。'
       : 'Enter one literal keyword per line. Matching ignores case.';
