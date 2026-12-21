@@ -240,27 +240,31 @@ void main() {
       expect(find.textContaining('user:pass token=first-secret'), findsOne);
     });
 
-    testWidgets('names the unreadable link inside a numbered batch', (
-      tester,
-    ) async {
-      const links = [
-        'vless://user:pass@a.test:443?token=first-secret',
-        'trojan://user:pass@b.test:443?token=second-secret',
-      ];
+    test('keeps valid nodes when another link cannot be decoded', () async {
       when(() => mocks.api.decodeLinks(links)).thenAnswer(
         (_) async => [
           [
             {'name': 'HK', 'type': 'vless', 'server': 'hk.example.com'},
           ],
           const [],
+          const [],
         ],
+      );
+      await container
+          .read(profilesActionProvider.notifier)
+          .addProfilesFromLinks(links);
+      final profile = container.read(profilesProvider).single;
+      expect((await savedProxies(profile)).single['name'], 'HK');
+      expect(profile.label, 'HK');
+    });
+
+    testWidgets('rejects a batch with no decodable nodes', (tester) async {
+      when(() => mocks.api.decodeLinks(links)).thenAnswer(
+        (_) async => [const [], const [], const []],
       );
       await expectBatchFailure(tester, links);
       final l10n = currentAppLocalizations;
-      expect(
-        find.text(l10n.failedItem('#1', l10n.shareLinkUnreadable(links[1]))),
-        findsOne,
-      );
+      expect(find.text(l10n.failedItem('#1', l10n.shareLinksInvalid)), findsOne);
       expect(container.read(profilesProvider), isEmpty);
       verifyNever(() => mocks.api.checkFile());
     });

@@ -481,32 +481,40 @@ class ProfilesAction extends _$ProfilesAction {
   Future<Profile> _fromShareLinks(Profile profile, List<String> links) async {
     final appLocalizations = currentAppLocalizations;
     final decoded = await _core.decodeShareLinks(links);
+    if (decoded.length != links.length) {
+      throw MessageException(appLocalizations.shareLinksInvalid);
+    }
     final taken = {...reservedCustomProxyNames};
     final proxies = <Map<String, dynamic>>[];
-    for (final (index, definitions) in decoded.indexed) {
+    var skipped = 0;
+    for (final definitions in decoded) {
       if (definitions.isEmpty) {
-        throw MessageException(
-          links.length == 1
-              ? appLocalizations.shareLinksInvalid
-              : appLocalizations.shareLinkUnreadable(links[index]),
-        );
+        skipped++;
+        continue;
       }
       for (final definition in definitions) {
         final name = freeProxyName(linkProxyName(definition), taken);
         proxies.add({...definition, 'name': name});
       }
     }
+    if (proxies.isEmpty) {
+      throw MessageException(appLocalizations.shareLinksInvalid);
+    }
     final first = proxies.first['name'] as String;
     final label = proxies.length == 1
         ? first
         : appLocalizations.proxiesProfileLabel(first, proxies.length);
     final config = await encodeYamlTask({'proxies': proxies});
-    return profile
+    final saved = await profile
         .copyWith(label: profile.label.takeFirstValid([label]))
         .saveFile(
           utf8.encode(config),
           validate: (path, _) => _core.validateConfig(path),
         );
+    if (skipped > 0) {
+      dialogs.showBanner(appLocalizations.failedCount(skipped));
+    }
+    return saved;
   }
 
   Future<void> addProfileFormQrCode() async {
