@@ -60,6 +60,7 @@ class AddProfileMenu extends ConsumerWidget {
           if (profile.url.isNotEmpty) profile.url,
       },
       withAgeSecretKey: true,
+      acceptEncodedShareLinks: true,
     );
     switch (res) {
       case null:

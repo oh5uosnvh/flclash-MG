@@ -61,6 +61,7 @@ Future<UrlSubmission?> showNamedUrlsForm(
   FormFieldValidator<String>? urlValidator,
   Set<String> existingUrls = const {},
   bool withAgeSecretKey = false,
+  bool acceptEncodedShareLinks = false,
 }) {
   return showFormSheet<UrlSubmission>(
     context: context,
@@ -73,6 +74,7 @@ Future<UrlSubmission?> showNamedUrlsForm(
       batch: true,
       existingUrls: existingUrls,
       withAgeSecretKey: withAgeSecretKey,
+      acceptEncodedShareLinks: acceptEncodedShareLinks,
     ),
   );
 }
@@ -91,6 +93,7 @@ class NamedUrlForm extends StatefulWidget {
   final bool batch;
   final Set<String> existingUrls;
   final bool withAgeSecretKey;
+  final bool acceptEncodedShareLinks;
 
   const NamedUrlForm({
     super.key,
@@ -104,6 +107,7 @@ class NamedUrlForm extends StatefulWidget {
     this.batch = false,
     this.existingUrls = const {},
     this.withAgeSecretKey = false,
+    this.acceptEncodedShareLinks = false,
   });
 
   @override
@@ -132,6 +136,7 @@ class _NamedUrlFormState extends State<NamedUrlForm> {
         text,
         isValid: (url) => _validateBatchUrl(url) == null,
         existing: widget.existingUrls,
+        acceptEncodedShareLinks: widget.acceptEncodedShareLinks,
       ),
       issueMessage: (issue) => _validateBatchUrl(issue.raw)!,
     );

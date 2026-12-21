@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:fl_clash/enum/enum.dart';
 
 import 'constant.dart';
@@ -146,17 +148,41 @@ ParsedInput<String> parseListInput(
   );
 }
 
-/// A url never carries whitespace, so any run of it separates two.
+/// Decode a local Base64 list only when its decoded text contains node links
+/// exclusively. Never reinterpret an encoded URL as a remote subscription.
+String expandEncodedShareLinks(String text) {
+  if (text.length > 256 * 1024 || text.contains('://')) return text;
+  final compact = text.replaceAll(_whitespaces, '');
+  if (compact.isEmpty || !_base64ShareList.hasMatch(compact)) return text;
+  try {
+    final decoded = utf8.decode(base64.decode(base64.normalize(compact)));
+    final lines = decoded
+        .split(_lineSeparator)
+        .where((line) => line.trim().isNotEmpty);
+    if (lines.isNotEmpty && lines.every((line) => line.trim().isShareLink)) {
+      return decoded;
+    }
+  } on FormatException {
+    // Leave invalid input to the form's normal validation.
+  }
+  return text;
+}
+
+final _base64ShareList = RegExp(r'^[A-Za-z0-9+/_-]+={0,2}$');
+
+/// Separate URLs while preserving spaces in a share link's display name.
 ParsedInput<String> parseUrlInput(
   String text, {
   required bool Function(String url) isValid,
   Set<String> existing = const {},
+  bool acceptEncodedShareLinks = false,
 }) {
   final entries = <String>[];
   final issues = <InputIssue>[];
   final seen = <String>{};
   var skippedExisting = 0;
-  final lines = text.split(_lineSeparator);
+  final input = acceptEncodedShareLinks ? expandEncodedShareLinks(text) : text;
+  final lines = input.split(_lineSeparator);
   for (var index = 0; index < lines.length; index++) {
     final line = _stripLineMarkup(lines[index]);
     final whole = _unquote(line);

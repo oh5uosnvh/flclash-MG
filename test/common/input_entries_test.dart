@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:fl_clash/common/input_entries.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -118,6 +120,23 @@ void main() {
         'SOCKS5://example.net:1080#New York',
       ]);
       expect(parsed.isValid, isTrue);
+    });
+
+    test('decodes wrapped Base64 only for a local node list', () {
+      const links = 'trojan://pass@example.com:443#Hong Kong\n'
+          'socks5://example.net:1080#New York';
+      final encoded = base64Url.encode(utf8.encode(links)).replaceAll('=', '');
+      final wrapped = '${encoded.substring(0, 20)}\n${encoded.substring(20)}';
+      final parsed = parseUrlInput(
+        wrapped,
+        isValid: (value) => value.contains('://'),
+        acceptEncodedShareLinks: true,
+      );
+      expect(parsed.entries, links.split('\n'));
+      expect(parsed.isValid, isTrue);
+
+      final remote = base64.encode(utf8.encode('https://example.net/sub'));
+      expect(expandEncodedShareLinks(remote), remote);
     });
 
     test('merges duplicates and skips existing urls', () {
