@@ -1,6 +1,11 @@
-use concord_config::{LoadOptions, ProxyKind, load};
-use concord_proxy::{BuildCtx, build_outbound, capabilities};
+use concord_config::{Capabilities, LoadOptions, Platform, ProxyKind, load};
+use concord_proxy::{BuildCtx, build_outbound};
 use concord_tls::TrustStore;
+
+fn test_tasks() -> concord_common::Tasks {
+    let handle = tokio::runtime::Handle::current();
+    concord_common::Tasks::new(Default::default(), Default::default(), handle)
+}
 
 const NODES: &[&str] = &[
     "MG-X365",
@@ -23,8 +28,8 @@ async fn private_profile_builds_without_dialing() {
         let profile = load(
             bytes,
             &LoadOptions {
-                capabilities: capabilities(),
-                android,
+                capabilities: Capabilities::full(),
+                platform: if android { Platform::Android } else { Platform::Linux },
                 ..LoadOptions::default()
             },
         )
@@ -35,15 +40,14 @@ async fn private_profile_builds_without_dialing() {
             "{:?}",
             profile.refused_groups
         );
-        let diagnostics = profile
-            .report
-            .warnings
+        let warnings = profile.warnings();
+        let diagnostics = warnings
             .iter()
-            .map(|w| (w.code, w.path.as_str()))
+            .map(|w| (w.code(), w.path()))
             .collect::<Vec<_>>();
         assert_eq!(diagnostics, [("proxy_option", "proxies[6]")]);
         assert_eq!(profile.proxies.len(), NODES.len());
-        let ctx = BuildCtx::new(TrustStore::new(b"", Vec::new()));
+        let ctx = BuildCtx::new(TrustStore::new(b"", Vec::new()), test_tasks());
         let group = profile
             .groups
             .iter()
