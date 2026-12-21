@@ -63,6 +63,7 @@ jobs:
         working-directory: concord
         env:
           CONCORD_REQUIRE_APP_TREE: '1'
+          CONCORD_MG_FIXTURE: ${{ github.workspace }}/test/fixtures/mg/profile.yaml
         run: cargo test --locked -p concord-config -p concord-proxy -p concord-transport
 
       - name: Run MG fixture without dialing
