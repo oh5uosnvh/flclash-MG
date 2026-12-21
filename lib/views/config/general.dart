@@ -50,6 +50,25 @@ class DelayTestTimeoutItem extends ConsumerWidget {
   }
 }
 
+class DelayTestConcurrencyItem extends ConsumerWidget {
+  const DelayTestConcurrencyItem({super.key});
+
+  @override
+  Widget build(BuildContext context, ref) {
+    return ConfigOptionsItem<int>(
+      title: (l) => l.delayTestConcurrency,
+      options: delayTestConcurrencyOptions,
+      textBuilder: (value) => '$value',
+      selector: appSettingProvider.select(
+        (state) => state.delayTestConcurrency,
+      ),
+      onChanged: (ref, value) => ref
+          .read(appSettingProvider.notifier)
+          .update((state) => state.copyWith(delayTestConcurrency: value)),
+    );
+  }
+}
+
 class FindProcessItem extends ConsumerWidget {
   const FindProcessItem({super.key});
 
@@ -350,7 +369,11 @@ class GeneralView extends ConsumerWidget {
 
   List<Widget> _connectionItems() {
     return [
+      const _ConnectionOverrideItem(GeneralOverrideKey.testUrl),
       const DelayTestTimeoutItem(),
+      const DelayTestConcurrencyItem(),
+      const _ConnectionOverrideItem(GeneralOverrideKey.unifiedDelay),
+      const _ConnectionOverrideItem(GeneralOverrideKey.tcpConcurrent),
       _appSettingToggle(
         title: (l) => l.trafficUsage,
         select: (state) => state.trafficStatistics,

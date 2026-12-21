@@ -16,7 +16,9 @@ typedef _DelayTestBatch = ({List<Proxy> proxies, String? testUrl});
 
 /// The tests queued or running, shared by every request until all have settled.
 class _DelayWindow {
-  final TaskPool pool = TaskPool(maxConcurrentDelayTests);
+  _DelayWindow(int concurrency) : pool = TaskPool(concurrency);
+
+  final TaskPool pool;
   final Map<String, Future<void>> probes = {};
   final Completer<void> cancelled = Completer<void>();
 }
@@ -461,9 +463,12 @@ class ProxiesAction extends _$ProxiesAction {
     if (targets.isEmpty) {
       return;
     }
-    final window = _delayWindow ??= _DelayWindow();
+    final settings = ref.read(appSettingProvider);
+    // Overlapping runs share a queue. A new setting takes effect when the
+    // queue drains (or is cancelled), rather than splitting the active pool.
+    final window = _delayWindow ??= _DelayWindow(settings.delayTestConcurrency);
     final pending = ref.read(pendingDelayTestsProvider.notifier);
-    final timeout = ref.read(appSettingProvider).delayTestTimeout;
+    final timeout = settings.delayTestTimeout;
     final added = [
       for (final target in targets)
         if (!window.probes.containsKey(target.key)) target,

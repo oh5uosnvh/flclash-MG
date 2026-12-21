@@ -1957,6 +1957,61 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets(
+    'resync keeps MG overrides but a later dashboard edit is adopted',
+    (tester) async {
+      final harness = _harness();
+      final setup = _ApplyRecordingSetupAction();
+      const saved = PatchClashConfig(
+        findProcessMode: FindProcessMode.always,
+        unifiedDelay: false,
+        tcpConcurrent: true,
+        generalOverrideKeys: {
+          GeneralOverrideKey.unifiedDelay,
+          GeneralOverrideKey.tcpConcurrent,
+        },
+      );
+      final reported = generalSettings(tcpConcurrent: false);
+      when(
+        () => harness.mocks.api.general(),
+      ).thenAnswer((_) async => generalState(1, general: reported));
+      final container = await _pumpConnected(
+        tester,
+        harness,
+        overrides: [
+          appSettingProvider.overrideWithBuild(
+            (_, _) => const AppSettingProps(trafficStatistics: false),
+          ),
+          patchClashConfigProvider.overrideWithBuild((_, _) => saved),
+          setupActionProvider.overrideWith(() => setup),
+        ],
+      );
+      await tester.pump();
+      final config = container.read(patchClashConfigProvider);
+      expect(config, saved);
+      expect(setup.updates, 1);
+      expect(container.read(updateParamsProvider).unifiedDelay, isFalse);
+
+      harness.feeds.events.add([
+        StateChangedEvent(
+          seq: 2,
+          origin: ChangeOrigin.controller,
+          change: generalState(2, general: reported),
+        ),
+      ]);
+      await tester.pump();
+      expect(
+        container.read(patchClashConfigProvider),
+        saved.copyWith(
+          findProcessMode: FindProcessMode.strict,
+          tcpConcurrent: false,
+        ),
+      );
+      expect(setup.updates, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   group('general settings a dashboard changes', () {
     late _Harness harness;
     late List<ConfigPatch> patches;

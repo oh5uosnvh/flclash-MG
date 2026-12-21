@@ -642,11 +642,11 @@ void main() {
       final container = _delayContainer(buildContainer);
       final run = actionOf(
         container,
-      ).delayTest(_nodes('HK', maxConcurrentDelayTests + 1));
+      ).delayTest(_nodes('HK', defaultDelayTestConcurrency + 1));
       await pumpEventQueue();
       expect(phaseOf(container, 'HK-0'), DelayTestPhase.running);
       expect(
-        phaseOf(container, 'HK-$maxConcurrentDelayTests'),
+        phaseOf(container, 'HK-$defaultDelayTestConcurrency'),
         DelayTestPhase.queued,
       );
 
@@ -656,7 +656,7 @@ void main() {
       expect(container.read(delayDataSourceProvider)[_testUrl], {'HK-0': 10});
       expect(phaseOf(container, 'HK-0'), isNull);
       expect(
-        phaseOf(container, 'HK-$maxConcurrentDelayTests'),
+        phaseOf(container, 'HK-$defaultDelayTestConcurrency'),
         DelayTestPhase.running,
       );
 
@@ -671,9 +671,15 @@ void main() {
       'every group and later request shares one window, refilled one by one',
       () async {
         const otherUrl = 'http://other.test';
+        const concurrency = 24;
         final probes = _stubProbes(mocks.api);
         final container = _delayContainer(buildContainer);
         final action = actionOf(container);
+        container
+            .read(appSettingProvider.notifier)
+            .update(
+              (state) => state.copyWith(delayTestConcurrency: concurrency),
+            );
         int inFlight() => probes.where((probe) => probe.inFlight).length;
 
         final first = action.delayTestGroups([
@@ -686,25 +692,34 @@ void main() {
           ),
         ]);
         await pumpEventQueue();
-        expect(inFlight(), maxConcurrentDelayTests);
+        expect(inFlight(), concurrency);
         expect(probes.where((probe) => probe.url == otherUrl), isNotEmpty);
 
+        container
+            .read(appSettingProvider.notifier)
+            .update((state) => state.copyWith(delayTestConcurrency: 36));
         final second = action.delayTest(_nodes('C', 10));
         await pumpEventQueue();
-        expect(probes, hasLength(maxConcurrentDelayTests));
+        expect(probes, hasLength(concurrency));
 
         probes.first.answer(10);
         await pumpEventQueue();
-        expect(probes, hasLength(maxConcurrentDelayTests + 1));
-        expect(probes.last.name, 'B-12');
+        expect(probes, hasLength(concurrency + 1));
+        expect(probes.last.name, 'B-4');
 
         while (probes.any((probe) => probe.inFlight)) {
-          expect(inFlight(), lessThanOrEqualTo(maxConcurrentDelayTests));
+          expect(inFlight(), lessThanOrEqualTo(concurrency));
           probes.firstWhere((probe) => probe.inFlight).answer(10);
           await pumpEventQueue();
         }
         await (first, second).wait;
         expect(probes, hasLength(50));
+
+        final next = action.delayTest(_nodes('D', 40));
+        await pumpEventQueue();
+        expect(inFlight(), 36);
+        action.cancelDelayTests();
+        await next;
       },
     );
 
@@ -712,7 +727,7 @@ void main() {
       final probes = _stubProbes(mocks.api);
       final container = _delayContainer(buildContainer);
       final action = actionOf(container);
-      final nodes = _nodes('HK', maxConcurrentDelayTests + 1);
+      final nodes = _nodes('HK', defaultDelayTestConcurrency + 1);
       final before = container.read(sortNumProvider);
 
       final first = action.delayTest(nodes);
@@ -721,7 +736,7 @@ void main() {
           .delayTest([nodes.first, nodes.last])
           .then((_) => secondDone = true);
       await pumpEventQueue();
-      expect(probes, hasLength(maxConcurrentDelayTests));
+      expect(probes, hasLength(defaultDelayTestConcurrency));
 
       probes.first.answer(10);
       await pumpEventQueue();
@@ -750,22 +765,24 @@ void main() {
       final probes = _stubProbes(mocks.api);
       final container = _delayContainer(buildContainer);
       final action = actionOf(container);
-      final run = action.delayTest(_nodes('HK', maxConcurrentDelayTests + 1));
+      final run = action.delayTest(
+        _nodes('HK', defaultDelayTestConcurrency + 1),
+      );
 
       final tap = action.proxyDelayTest(_proxy);
       final queuedTap = action.proxyDelayTest(
-        const Proxy(name: 'HK-$maxConcurrentDelayTests', type: 'ss'),
+        const Proxy(name: 'HK-$defaultDelayTestConcurrency', type: 'ss'),
       );
       await pumpEventQueue();
 
-      expect(probes, hasLength(maxConcurrentDelayTests + 1));
+      expect(probes, hasLength(defaultDelayTestConcurrency + 1));
       expect(probes.last.name, 'HK-01');
       while (probes.any((probe) => probe.inFlight)) {
         probes.firstWhere((probe) => probe.inFlight).answer(10);
         await pumpEventQueue();
       }
       await (run, tap, queuedTap).wait;
-      expect(probes, hasLength(maxConcurrentDelayTests + 2));
+      expect(probes, hasLength(defaultDelayTestConcurrency + 2));
     });
 
     test('asks for the address and the timeout the settings give', () async {
@@ -899,7 +916,7 @@ void main() {
       final container = _delayContainer(buildContainer);
       final run = actionOf(
         container,
-      ).delayTest(_nodes('HK', maxConcurrentDelayTests * 3));
+      ).delayTest(_nodes('HK', defaultDelayTestConcurrency * 3));
       await pumpEventQueue();
 
       probes.first.fail(
@@ -910,7 +927,7 @@ void main() {
       );
       await run;
 
-      expect(probes, hasLength(maxConcurrentDelayTests));
+      expect(probes, hasLength(defaultDelayTestConcurrency));
       expect(probes.skip(1).every((probe) => probe.aborted), isTrue);
       expect(container.read(delayDataSourceProvider), isEmpty);
       expect(container.read(pendingDelayTestsProvider), isEmpty);
@@ -919,7 +936,7 @@ void main() {
     test('a call past its guard drops only its own node', () async {
       final probes = _stubProbes(mocks.api);
       final container = _delayContainer(buildContainer);
-      final nodes = _nodes('HK', maxConcurrentDelayTests + 1);
+      final nodes = _nodes('HK', defaultDelayTestConcurrency + 1);
       final run = actionOf(container).delayTest(nodes);
       await pumpEventQueue();
 
@@ -982,21 +999,23 @@ void main() {
       final probes = _stubProbes(mocks.api);
       final container = _delayContainer(buildContainer);
       final action = actionOf(container);
-      final run = action.delayTest(_nodes('HK', maxConcurrentDelayTests + 8));
+      final run = action.delayTest(
+        _nodes('HK', defaultDelayTestConcurrency + 8),
+      );
       await pumpEventQueue();
 
       probes.first.answer(10);
       action.cancelDelayTests();
       await run;
 
-      expect(probes, hasLength(maxConcurrentDelayTests));
+      expect(probes, hasLength(defaultDelayTestConcurrency));
       expect(probes.skip(1).every((probe) => probe.aborted), isTrue);
       expect(container.read(pendingDelayTestsProvider), isEmpty);
       expect(container.read(delayDataSourceProvider), isEmpty);
 
-      final next = action.delayTest(_nodes('HK', maxConcurrentDelayTests));
+      final next = action.delayTest(_nodes('HK', defaultDelayTestConcurrency));
       await pumpEventQueue();
-      expect(probes, hasLength(maxConcurrentDelayTests * 2));
+      expect(probes, hasLength(defaultDelayTestConcurrency * 2));
       action.cancelDelayTests();
       await next;
     });

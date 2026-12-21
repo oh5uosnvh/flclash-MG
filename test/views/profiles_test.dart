@@ -1,11 +1,13 @@
 import 'dart:async';
 
+import 'package:fl_clash/common/constant.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/pages/home.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/state.dart';
+import 'package:fl_clash/ui/scroll_title.dart';
 import 'package:fl_clash/views/profiles/profiles.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/semantics.dart'
@@ -87,6 +89,81 @@ void main() {
       expect(find.text('Delete'), findsOneWidget);
     },
   );
+
+  for (final picker in [false, true]) {
+    testWidgets('Profiles title scroll shortcuts (picker: $picker)', (
+      tester,
+    ) async {
+      const size = Size(390, 800);
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final profiles = [
+        for (var id = 1; id <= 60; id++)
+          Profile(
+            id: id,
+            label: 'Profile $id',
+            autoUpdateDuration: Duration.zero,
+          ),
+      ];
+      final container = ProviderContainer(
+        overrides: [
+          profilesProvider.overrideWith(() => TestProfiles(profiles)),
+          currentProfileIdProvider.overrideWithBuild((_, _) => 30),
+        ],
+      );
+      addTearDown(container.dispose);
+      globalState.container = container;
+      container.read(viewSizeProvider.notifier).value = size;
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: TestApp(child: ProfilesView(picker: picker)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final title = find.byType(ScrollTitle);
+      if (picker) {
+        expect(title, findsNothing);
+        return;
+      }
+      final position = tester
+          .state<ScrollableState>(
+            find.descendant(
+              of: find.byKey(profilesStoreKey),
+              matching: find.byType(Scrollable),
+            ),
+          )
+          .position;
+      position.jumpTo(position.minScrollExtent);
+      await tester.pumpAndSettle();
+
+      await tester.tap(title);
+      await tester.pumpAndSettle();
+      expect(position.pixels, greaterThan(position.minScrollExtent));
+      expect(
+        find.text('Profile 30', findRichText: true).hitTestable(),
+        findsOneWidget,
+      );
+      position.jumpTo(position.pixels - position.viewportDimension / 3);
+      await tester.pumpAndSettle();
+
+      await tester.tap(title);
+      await tester.pumpAndSettle();
+      expect(position.pixels, position.minScrollExtent);
+
+      await tester.longPress(title);
+      await tester.pumpAndSettle();
+      expect(position.pixels, position.maxScrollExtent);
+
+      container.read(currentProfileIdProvider.notifier).value = null;
+      await tester.pumpAndSettle();
+      await tester.tap(title);
+      await tester.pumpAndSettle();
+      expect(position.pixels, position.minScrollExtent);
+    });
+  }
 
   group('bar', () {
     const profile = Profile(

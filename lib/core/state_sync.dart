@@ -25,7 +25,9 @@ final class SelectionWrite extends StateWrite {
 final class GeneralWrite extends StateWrite {
   final GeneralSettings general;
 
-  const GeneralWrite(this.general);
+  final bool fromSnapshot;
+
+  const GeneralWrite(this.general, {this.fromSnapshot = false});
 }
 
 enum ApplyOutcome { applied, rejected, failed }
@@ -101,7 +103,7 @@ class CoreStateSync {
         }
       }
       if (_takesGeneral(state.seq)) {
-        writes.add(GeneralWrite(state.general));
+        writes.add(GeneralWrite(state.general, fromSnapshot: true));
       }
     }
     final held = List.of(_held);

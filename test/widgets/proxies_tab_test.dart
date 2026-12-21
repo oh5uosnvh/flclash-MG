@@ -14,6 +14,7 @@ import 'package:fl_clash/providers/database.dart';
 import 'package:fl_clash/providers/state.dart';
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
+import 'package:fl_clash/ui/scroll_title.dart';
 import 'package:fl_clash/ui/ui.dart';
 import 'package:fl_clash/views/proxies/card.dart';
 import 'package:fl_clash/views/proxies/group_tabs.dart';
@@ -317,7 +318,7 @@ void main() {
     expect(built, inExclusiveRange(0, group.all.length));
     int changed(int index) =>
         (index < built ? 1 : 0) +
-        (index + maxConcurrentDelayTests < built ? 1 : 0);
+        (index + defaultDelayTestConcurrency < built ? 1 : 0);
 
     final rebuilt = <String, int>{};
     debugOnRebuildDirtyWidget = (element, _) {
@@ -736,6 +737,71 @@ void main() {
     expect(isTabSelected(tester, 'Group 180'), isTrue);
     expect(current.left, greaterThanOrEqualTo(0));
     expect(current.right, lessThan(more.left));
+  });
+
+  testWidgets('Proxies title scrolls only the active tab group', (
+    tester,
+  ) async {
+    globalContainer
+        .read(proxiesStyleSettingProvider.notifier)
+        .update((state) => state.copyWith(type: ProxiesType.tab));
+    final nodes = [
+      for (var i = 0; i < 80; i++) Proxy(name: 'Node $i', type: 'ss'),
+    ];
+    final b = Group(
+      type: GroupType.Selector,
+      name: 'B',
+      all: nodes,
+      now: 'Node 40',
+    );
+    final c = Group(
+      type: GroupType.Selector,
+      name: 'C',
+      all: nodes,
+      now: 'Node 20',
+    );
+    globalContainer.read(groupsProvider.notifier).value = [b, c];
+    globalContainer.read(_tabStateProvider.notifier).set(_tabState([b, c]));
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: globalContainer,
+        child: const TestApp(child: ProxiesView()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    ScrollController controller(String name) =>
+        tester.widget<ProxyGroupView>(find.byKey(ValueKey(name))).controller;
+    final title = find.byType(ScrollTitle);
+    final first = controller('B');
+
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    expect(first.offset, greaterThan(0));
+    expect(
+      find.text('Node 40', findRichText: true).hitTestable(),
+      findsOneWidget,
+    );
+    // Put the selected row clearly inside the viewport, away from the edge.
+    first.jumpTo(first.offset - first.position.viewportDimension / 3);
+    await tester.pumpAndSettle();
+
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    expect(first.offset, first.position.minScrollExtent);
+
+    await tester.tap(tabOf('C'));
+    await tester.pumpAndSettle();
+    final second = controller('C');
+    await tester.longPress(title);
+    await tester.pumpAndSettle();
+    expect(second.offset, second.position.maxScrollExtent);
+    if (first.hasClients) expect(first.offset, first.position.minScrollExtent);
+
+    globalContainer
+        .read(proxiesStyleSettingProvider.notifier)
+        .update((state) => state.copyWith(type: ProxiesType.list));
+    await tester.pumpAndSettle();
+    expect(title, findsNothing);
   });
 
   testWidgets('the bar following the current group leaves the page built', (

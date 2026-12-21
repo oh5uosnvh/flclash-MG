@@ -66,20 +66,57 @@ void main() {
     await pumpGeneralView(tester);
     final l = currentAppLocalizations;
 
-    expect(find.text(l.tcpConcurrent), findsNothing);
-    expect(find.text(l.testUrl), findsNothing);
+    expect(find.text('IPv6'), findsNothing);
     expect(find.textContaining(l.generalOverrideDesc), findsOneWidget);
 
     await tester.tap(find.text(l.addOverrideEntry));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l.tcpConcurrent));
+    await tester.tap(find.text('IPv6'));
     await tester.pumpAndSettle();
     await tester.tapAt(Offset.zero);
     await tester.pumpAndSettle();
 
+    expect(config().generalOverrideKeys, {GeneralOverrideKey.ipv6});
+    expect(config().ipv6, defaultClashConfig.ipv6);
+    expect(find.text('IPv6'), findsOneWidget);
+  });
+
+  testWidgets('Connection rows persist delay concurrency and core overrides', (
+    tester,
+  ) async {
+    await pumpGeneralView(tester);
+    final l = currentAppLocalizations;
+    expect(find.text(l.testUrl), findsOneWidget);
+    expect(find.text(l.delayTestTimeout), findsOneWidget);
+
+    await tester.tap(find.text(l.delayTestConcurrency));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('64'));
+    await tester.pumpAndSettle();
+    expect(container.read(appSettingProvider).delayTestConcurrency, 64);
+
+    await tester.tap(find.text(l.unifiedDelay));
+    await tester.pumpAndSettle();
+    expect(config().unifiedDelay, isFalse);
+    expect(config().generalOverrideKeys, {GeneralOverrideKey.unifiedDelay});
+
+    await tester.tap(find.text(l.tcpConcurrent));
+    await tester.pumpAndSettle();
+    expect(config().tcpConcurrent, isFalse);
+    expect(config().generalOverrideKeys, {
+      GeneralOverrideKey.unifiedDelay,
+      GeneralOverrideKey.tcpConcurrent,
+    });
+
+    await tester.tap(
+      find.descendant(
+        of: find.widgetWithText(ListItem, l.unifiedDelay),
+        matching: find.byTooltip(l.remove),
+      ),
+    );
+    await tester.pumpAndSettle();
     expect(config().generalOverrideKeys, {GeneralOverrideKey.tcpConcurrent});
-    expect(config().tcpConcurrent, defaultClashConfig.tcpConcurrent);
-    expect(find.text(l.tcpConcurrent), findsOneWidget);
+    expect(config().unifiedDelay, defaultClashConfig.unifiedDelay);
   });
 
   testWidgets('statistics hold the process lookup on until turned off', (
@@ -148,12 +185,6 @@ void main() {
   });
 
   testWidgets('the test URL takes only a URL', (tester) async {
-    container
-        .read(patchClashConfigProvider.notifier)
-        .update(
-          (state) =>
-              state.copyWith(generalOverrideKeys: {GeneralOverrideKey.testUrl}),
-        );
     await pumpGeneralView(tester);
     final l = currentAppLocalizations;
 
@@ -171,5 +202,9 @@ void main() {
     await tester.tap(find.text(l.submit));
     await tester.pumpAndSettle();
     expect(config().testUrl, 'https://probe.test/204');
+    expect(config().generalOverrideKeys, isEmpty);
+    await tester.tap(find.byTooltip(l.remove));
+    await tester.pumpAndSettle();
+    expect(config().testUrl, defaultClashConfig.testUrl);
   });
 }

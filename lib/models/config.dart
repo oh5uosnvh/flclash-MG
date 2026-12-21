@@ -293,6 +293,11 @@ abstract class Filter with _$Filter {
   factory Filter.fromJson(Map<String, Object?> json) => _$FilterFromJson(json);
 }
 
+int _delayTestConcurrencyFromJson(Object? value) =>
+    value is int && delayTestConcurrencyOptions.contains(value)
+    ? value
+    : defaultDelayTestConcurrency;
+
 @freezed
 abstract class AppSettingProps with _$AppSettingProps {
   const factory AppSettingProps({
@@ -315,6 +320,9 @@ abstract class AppSettingProps with _$AppSettingProps {
     @Default(false) bool openLogs,
     @Default(true) bool closeConnections,
     @Default(defaultDelayTestTimeout) int delayTestTimeout,
+    @Default(defaultDelayTestConcurrency)
+    @JsonKey(fromJson: _delayTestConcurrencyFromJson)
+    int delayTestConcurrency,
     @Default(TabAnimation.fade)
     @JsonKey(readValue: _readTabAnimation)
     TabAnimation tabAnimation,

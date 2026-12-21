@@ -6,6 +6,7 @@ import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/common.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
+import 'package:fl_clash/ui/scroll_title.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter/widgets.dart';
@@ -85,16 +86,40 @@ class ProxiesTabViewState extends ConsumerState<ProxiesTabView>
       return;
     }
     final cardType = ref.read(proxiesTabStateProvider).proxyCardType;
-    final rowOffset = selectedRowOffset(
-      proxies: group.all,
-      selectedProxyName: ref.read(selectedProxyNameProvider(group.name)),
-      columns: _columns,
-      rowExtent: getRowExtent(cardType),
-    );
+    final rowOffset = _selectedOffset(group, cardType);
     if (rowOffset == null) {
       return;
     }
     animateScrollTo(controller, rowOffset);
+  }
+
+  double? _selectedOffset(Group group, ProxyCardType cardType) =>
+      selectedRowOffset(
+        proxies: group.all,
+        selectedProxyName: ref.read(selectedProxyNameProvider(group.name)),
+        columns: _columns,
+        rowExtent: getRowExtent(cardType),
+      );
+
+  void handleTitleTap() {
+    final group = currentGroup;
+    final controller = _scrollControllers[group?.name];
+    if (group == null || controller == null || !controller.hasClients) {
+      return;
+    }
+    final cardType = ref.read(proxiesTabStateProvider).proxyCardType;
+    scrollFromTitleTap(
+      controller.position,
+      rowOffset: _selectedOffset(group, cardType),
+      rowHeight: getItemHeight(cardType),
+    );
+  }
+
+  void scrollCurrentGroupToBottom() {
+    final controller = _scrollControllers[currentGroup?.name];
+    if (controller != null && controller.hasClients) {
+      scrollFromTitleLongPress(controller.position);
+    }
   }
 
   Future<void> delayTestCurrentGroup() async {

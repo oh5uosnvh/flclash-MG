@@ -26,12 +26,75 @@ String? _validateTestUrl(String? value, AppLocalizations l) =>
 
 const _generalOverrideSpec = _GeneralOverrideSpec();
 
+// MG shows these settings directly. Editing a switch opts into an override;
+// removing it restores the profile's value. The test URL is a live Core option.
+class _ConnectionOverrideItem extends ConsumerWidget {
+  const _ConnectionOverrideItem(this.overrideKey);
+
+  final GeneralOverrideKey overrideKey;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    const spec = _generalOverrideSpec;
+    final canReset = ref.watch(
+      spec.target.select(
+        (state) =>
+            state.keys.contains(overrideKey) ||
+            (overrideKey == GeneralOverrideKey.testUrl &&
+                state.model.testUrl != defaultTestUrl),
+      ),
+    );
+    final remove = canReset
+        ? EntryButton.remove(
+            onPressed: () => spec.target.update(
+              ref,
+              (state) => spec.withoutKeys(state, {overrideKey}),
+            ),
+          )
+        : null;
+    return spec
+        .fieldOf(overrideKey)
+        .build(
+          _ConnectionOverrideModel(overrideKey),
+          title: overrideKey.label,
+          leading: remove,
+        );
+  }
+}
+
+class _ConnectionOverrideModel implements OverrideModel<PatchClashConfig> {
+  const _ConnectionOverrideModel(this.overrideKey);
+
+  final GeneralOverrideKey overrideKey;
+
+  PatchOverrideTarget<GeneralOverrideKey, PatchClashConfig> get _target =>
+      _generalOverrideSpec.target;
+
+  @override
+  ProviderListenable<T> selectModel<T>(T Function(PatchClashConfig) select) =>
+      _target.selectModel(select);
+
+  @override
+  ConfigWriter<T> modelWriter<T>(
+    PatchClashConfig Function(PatchClashConfig, T) change,
+  ) =>
+      (ref, value) => _target.update(
+        ref,
+        (state) => (
+          model: change(state.model, value),
+          keys: overrideKey == GeneralOverrideKey.testUrl
+              ? state.keys
+              : {...state.keys, overrideKey},
+        ),
+      );
+}
+
 class _GeneralOverrideSpec
     extends OverrideSpec<GeneralOverrideKey, PatchClashConfig> {
   const _GeneralOverrideSpec();
 
   @override
-  OverrideTarget<GeneralOverrideKey, PatchClashConfig> get target =>
+  PatchOverrideTarget<GeneralOverrideKey, PatchClashConfig> get target =>
       const PatchOverrideTarget(
         get: _generalOverrides,
         set: _setGeneralOverrides,
@@ -42,7 +105,7 @@ class _GeneralOverrideSpec
   String title(AppLocalizations l) => l.core;
 
   @override
-  List<GeneralOverrideKey> get values => GeneralOverrideKey.values;
+  List<GeneralOverrideKey> get values => const [GeneralOverrideKey.ipv6];
 
   @override
   NullStatusIllustration get illustration => NullStatusIllustration.data;

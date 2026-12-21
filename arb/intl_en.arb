@@ -364,6 +364,7 @@
   "paste": "Paste",
   "testUrl": "Test URL",
   "delayTestTimeout": "Delay test timeout",
+  "delayTestConcurrency": "Delay test concurrency",
   "sync": "Sync",
   "exclude": "Hide from recent tasks",
   "compact": "Compact",

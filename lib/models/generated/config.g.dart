@@ -40,6 +40,9 @@ _AppSettingProps _$AppSettingPropsFromJson(
   closeConnections: json['closeConnections'] as bool? ?? true,
   delayTestTimeout:
       (json['delayTestTimeout'] as num?)?.toInt() ?? defaultDelayTestTimeout,
+  delayTestConcurrency: json['delayTestConcurrency'] == null
+      ? defaultDelayTestConcurrency
+      : _delayTestConcurrencyFromJson(json['delayTestConcurrency']),
   tabAnimation:
       $enumDecodeNullable(
         _$TabAnimationEnumMap,
@@ -130,6 +133,7 @@ Map<String, dynamic> _$AppSettingPropsToJson(_AppSettingProps instance) =>
       'openLogs': instance.openLogs,
       'closeConnections': instance.closeConnections,
       'delayTestTimeout': instance.delayTestTimeout,
+      'delayTestConcurrency': instance.delayTestConcurrency,
       'tabAnimation': _$TabAnimationEnumMap[instance.tabAnimation]!,
       'floatingNavigationBar': instance.floatingNavigationBar,
       'autoCheckUpdate': instance.autoCheckUpdate,

@@ -393,10 +393,15 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
 
   void _hearPendingEdits() => ref.read(updateParamsProvider);
 
-  void _adoptWithoutSendingBack(GeneralSettings general) {
+  void _adoptWithoutSendingBack(
+    GeneralSettings general, {
+    required bool fromSnapshot,
+  }) {
     _hearPendingEdits();
     _edits?.close();
-    ref.read(coreGeneralActionProvider.notifier).adopt(general);
+    ref
+        .read(coreGeneralActionProvider.notifier)
+        .adopt(general, fromSnapshot: fromSnapshot);
     _watchEdits();
   }
 
@@ -411,8 +416,8 @@ class _CoreContainerState extends ConsumerState<CoreManager> {
                 .read(profilesActionProvider.notifier)
                 .setSelection(profileId, group, proxy);
           }
-        case GeneralWrite(:final general):
-          _adoptWithoutSendingBack(general);
+        case GeneralWrite(:final general, :final fromSnapshot):
+          _adoptWithoutSendingBack(general, fromSnapshot: fromSnapshot);
       }
     }
   }

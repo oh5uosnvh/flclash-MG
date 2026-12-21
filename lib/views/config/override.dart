@@ -172,7 +172,7 @@ abstract class OverrideField<M> {
   Widget build(
     OverrideModel<M> model, {
     required ConfigLabel title,
-    required Widget leading,
+    required Widget? leading,
   });
 
   M reset(M model, M defaults);
@@ -195,7 +195,7 @@ class ToggleOverrideField<M> extends ValueOverrideField<M, bool> {
   Widget build(
     OverrideModel<M> model, {
     required ConfigLabel title,
-    required Widget leading,
+    required Widget? leading,
   }) {
     return ConfigToggleItem(
       leading: leading,
@@ -226,7 +226,7 @@ class OptionsOverrideField<M, T extends Object>
   Widget build(
     OverrideModel<M> model, {
     required ConfigLabel title,
-    required Widget leading,
+    required Widget? leading,
   }) {
     return ConfigOptionsItem<T>(
       leading: leading,
@@ -268,7 +268,7 @@ class NumberOverrideField<M> extends ValueOverrideField<M, int> {
   Widget build(
     OverrideModel<M> model, {
     required ConfigLabel title,
-    required Widget leading,
+    required Widget? leading,
   }) {
     return ConfigTextItem(
       leading: leading,
@@ -302,7 +302,7 @@ class TextOverrideField<M> extends ValueOverrideField<M, String> {
   Widget build(
     OverrideModel<M> model, {
     required ConfigLabel title,
-    required Widget leading,
+    required Widget? leading,
   }) {
     return ConfigTextItem(
       leading: leading,
@@ -337,7 +337,7 @@ class ListOverrideField<M> extends ValueOverrideField<M, List<String>> {
   Widget build(
     OverrideModel<M> model, {
     required ConfigLabel title,
-    required Widget leading,
+    required Widget? leading,
   }) {
     return ConfigListEditItem(
       leading: leading,

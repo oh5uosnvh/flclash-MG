@@ -106,7 +106,8 @@ const downloadTimeoutDuration = Duration(seconds: 20);
 const outboundIpTimeoutDuration = Duration(seconds: 6);
 
 /// Each test in flight holds one of the 200 requests the Core admits at once.
-const maxConcurrentDelayTests = 32;
+const defaultDelayTestConcurrency = 12;
+const delayTestConcurrencyOptions = [defaultDelayTestConcurrency, 24, 36, 64];
 const maxConcurrentImports = 4;
 const maxConcurrentIconLoads = 8;
 

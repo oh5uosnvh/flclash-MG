@@ -7,6 +7,7 @@ import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
+import 'package:fl_clash/ui/scroll_title.dart';
 import 'package:fl_clash/views/profiles/custom/custom.dart';
 import 'package:fl_clash/views/profiles/extend/extend.dart';
 import 'package:fl_clash/widgets/widgets.dart';
@@ -45,6 +46,8 @@ class ProfilesView extends ConsumerStatefulWidget {
 }
 
 class _ProfilesViewState extends ConsumerState<ProfilesView> {
+  final _gridKey = GlobalKey<_ProfilesGridState>();
+
   Future<void> _update() =>
       ref.read(profilesActionProvider.notifier).updateProfiles();
 
@@ -107,6 +110,7 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
         final refreshing =
             refresh && ref.watch(loadingProvider(LoadingTag.profilesRefresh));
         final grid = _ProfilesGrid(
+          key: _gridKey,
           profiles: state.profiles,
           currentProfileId: state.currentProfileId,
           spacing: spacing,
@@ -117,6 +121,13 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
         return Scaffold(
           isLoading: isLoading || (!isMobile && refreshing),
           title: appLocalizations.profiles,
+          titleWidget: picker
+              ? null
+              : ScrollTitle(
+                  title: appLocalizations.profiles,
+                  onTap: () => _gridKey.currentState?.handleTitleTap(),
+                  onLongPress: () => _gridKey.currentState?.scrollToBottom(),
+                ),
           iconActions: picker
               ? const []
               : _buildActions(state.profiles, isMobile),
@@ -148,6 +159,7 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
 
 class _ProfilesGrid extends ConsumerStatefulWidget {
   const _ProfilesGrid({
+    super.key,
     required this.profiles,
     required this.currentProfileId,
     required this.spacing,
@@ -192,6 +204,34 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
     spacing: widget.spacing,
     minItemWidth: profileItemMinWidth.ap(context),
   );
+
+  void handleTitleTap() {
+    final controller = _controller;
+    if (controller == null || !controller.hasClients) {
+      return;
+    }
+    final index = widget.profiles.indexWhere(
+      (profile) => profile.id == widget.currentProfileId,
+    );
+    final height = _profileItemHeight;
+    final rowOffset = index < 0
+        ? null
+        : (index ~/ _columnsFor(context.size!.width)) *
+              (height + widget.spacing);
+    scrollFromTitleTap(
+      controller.position,
+      rowOffset: rowOffset,
+      rowHeight: height,
+      topPadding: _padding.top,
+    );
+  }
+
+  void scrollToBottom() {
+    final controller = _controller;
+    if (controller != null && controller.hasClients) {
+      scrollFromTitleLongPress(controller.position);
+    }
+  }
 
   double? _revealOffset({
     required double width,
