@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - '**'
+      - '!ci/mg-v097-candidate'
     tags:
       - 'v*'
   workflow_dispatch:
