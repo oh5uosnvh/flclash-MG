@@ -1,5 +1,6 @@
 import 'package:fl_clash/enum/enum.dart';
 
+import 'constant.dart';
 import 'string.dart';
 
 enum InputIssueKind {
@@ -49,6 +50,12 @@ final _lineSeparator = RegExp(r'\r?\n');
 final _listSeparator = RegExp(r'[,，]');
 final _whitespace = RegExp(r'\s');
 final _whitespaces = RegExp(r'\s+');
+// Like Bettbox's clipboard parser, split only before another known link
+// scheme, not at whitespace inside a node's display name.
+final _shareLinkSeparator = RegExp(
+  '\\s+(?=(?:${shareLinkSchemes.map(RegExp.escape).join('|')})://)',
+  caseSensitive: false,
+);
 final _ruleTypes = {for (final action in RuleAction.values) action.value};
 
 /// fake-ip-filter in rule mode takes whole rules such as
@@ -152,7 +159,10 @@ ParsedInput<String> parseUrlInput(
   final lines = text.split(_lineSeparator);
   for (var index = 0; index < lines.length; index++) {
     final line = _stripLineMarkup(lines[index]);
-    for (final raw in line.isShareLink ? [line] : line.split(_whitespaces)) {
+    final whole = _unquote(line);
+    final shares = whole.split(_shareLinkSeparator);
+    final values = shares.first.isShareLink ? shares : line.split(_whitespaces);
+    for (final raw in values) {
       final url = _unquote(raw);
       if (url.isEmpty) {
         continue;

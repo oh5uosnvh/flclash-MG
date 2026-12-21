@@ -106,6 +106,20 @@ void main() {
       ]);
     });
 
+    test('splits adjacent share links without splitting node names', () {
+      final parsed = parseUrlInput(
+        'trojan://pass@example.com:443#Hong Kong 01\t'
+        'SOCKS5://example.net:1080#New York',
+        isValid: (value) => value.isNotEmpty,
+      );
+
+      expect(parsed.entries, [
+        'trojan://pass@example.com:443#Hong Kong 01',
+        'SOCKS5://example.net:1080#New York',
+      ]);
+      expect(parsed.isValid, isTrue);
+    });
+
     test('merges duplicates and skips existing urls', () {
       final parsed = parseUrlInput(
         'https://a.com\nhttps://b.com\nhttps://a.com\nhttps://c.com',
