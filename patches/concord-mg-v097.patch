@@ -4888,13 +4888,18 @@ index 00000000..29cbbb79
 +397d2f78b9820ee928041d9ab3955220abe2013f30d185f249fca2dddf60825ad974f9f55b258879094784eed7ba3c095c253e60f964d65236331ba67007c89e14b1b6ef9ae089224f9446dcfa190597e1381896d7875abc458da3640f193afba8e243606da6f80eabadc099f1ff92dd3dfa761941f513fae834c42e2de295443af1d300486c25c715e360fbb308d2ddb913cfd47bc8fb4e5ba4d52c17e0d3e6d384d47d5a73316aa723ca851a4d8b8542aa6b980c5aaa5aaa48795767f2e8aa4b4cb4476d46b3ee24e296d3cc30cc9fa886707e3135aabe124f4b177b00def5025c600ccfdea94819313f0af1b24e29c087c1e8a7dfa44af7f6f7a0484d4596f04e2bb01e83d76223285936e22035d75968038cfc05a1f3662518a774a8371801da06de25d465624ba1ec29e1760cc3784dafed351889545aa77e68e11e79201798b8f5fec8f43d814485df0a20e4458eb03466bbf4b5b55c1ce9b936d0d06a771044382b52b5b691d8e3a898c8dc66a0961f9584a10a3077dd816fb04d2103bfdebcd799a8d56a09e11e11193fe080f61bd6eaea2b121584365da61f6ecb52718f9554e57bf81b6e7f5d72e03352d7f5d9dc0c2c8dfe8ae10253c21c69f9428d061446a5b266a303548ac0cc57ca123d188a02d8f6ca93d3803765cae52f98966843a7973539b325dec0
 diff --git a/crates/proxy/tests/mg_app_fixture.rs b/crates/proxy/tests/mg_app_fixture.rs
 new file mode 100644
-index 00000000..0671b91a
+index 00000000..50650776
 --- /dev/null
 +++ b/crates/proxy/tests/mg_app_fixture.rs
-@@ -0,0 +1,111 @@
-+use concord_config::{Capabilities, LoadOptions, Platform, ProxyKind, load};
-+use concord_proxy::{BuildCtx, build_outbound};
+@@ -0,0 +1,117 @@
++use concord_config::{LoadOptions, ProxyKind, load};
++use concord_proxy::{BuildCtx, build_outbound, capabilities};
 +use concord_tls::TrustStore;
++
++fn test_tasks() -> concord_common::Tasks {
++    let handle = tokio::runtime::Handle::current();
++    concord_common::Tasks::new(Default::default(), Default::default(), handle)
++}
 +
 +const NODES: &[&str] = &[
 +    "MG-X365",
@@ -4917,8 +4922,8 @@ index 00000000..0671b91a
 +        let profile = load(
 +            bytes,
 +            &LoadOptions {
-+                capabilities: Capabilities::full(),
-+                platform: if android { Platform::Android } else { Platform::Linux },
++                capabilities: capabilities(),
++                android,
 +                ..LoadOptions::default()
 +            },
 +        )
@@ -4930,13 +4935,14 @@ index 00000000..0671b91a
 +            profile.refused_groups
 +        );
 +        let diagnostics = profile
-+            .warnings()
++            .report
++            .warnings
 +            .iter()
-+            .map(|w| (w.code, w.path.as_str()))
++            .map(|w| (w.code(), w.path()))
 +            .collect::<Vec<_>>();
 +        assert_eq!(diagnostics, [("proxy_option", "proxies[6]")]);
 +        assert_eq!(profile.proxies.len(), NODES.len());
-+        let ctx = BuildCtx::new(TrustStore::new(b"", Vec::new()));
++        let ctx = BuildCtx::new(TrustStore::new(b"", Vec::new()), test_tasks());
 +        let group = profile
 +            .groups
 +            .iter()
