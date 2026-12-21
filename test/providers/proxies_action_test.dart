@@ -713,6 +713,7 @@ void main() {
           await pumpEventQueue();
         }
         await (first, second).wait;
+        await pumpEventQueue();
         expect(probes, hasLength(50));
 
         final next = action.delayTest(_nodes('D', 40));

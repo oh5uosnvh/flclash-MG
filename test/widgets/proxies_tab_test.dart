@@ -768,7 +768,8 @@ void main() {
         child: const TestApp(child: ProxiesView()),
       ),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     ScrollController controller(String name) =>
         tester.widget<ProxyGroupView>(find.byKey(ValueKey(name))).controller;
     final title = find.byType(ScrollTitle);

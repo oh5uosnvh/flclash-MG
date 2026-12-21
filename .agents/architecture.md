@@ -601,7 +601,7 @@ on a desktop, and a card with a list opens it in place while the rest of the dec
 Proxy delay testing follows the same failure-safe UI rule. `ProxiesAction._runDelayTests` marks its keys in
 `pendingDelayTestsProvider` and releases each as its call settles, and a test the Core does not answer leaves the last
 measurement in place; the delay-test bullets under Core API Safety in `.agents/rules.md` give the reasons. A key stays
-`queued` until the window actually runs it, so node cards animate a loader for at most `maxConcurrentDelayTests` nodes
+`queued` until the window actually runs it, so node cards animate a loader for at most `delayTestConcurrency` nodes
 (more only for single nodes tapped meanwhile) and show a static glyph for the rest; a loader on every queued node made
 fast scrolling drop frames. Results and phases reach the providers as they arrive and the framework folds what lands
 within a frame into one rebuild; only `trayDelaysProvider`, which walks every listed proxy and rebuilds the native menu,

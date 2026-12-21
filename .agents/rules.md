@@ -204,7 +204,7 @@ leaving a repo-wide policy as a comment reaches only the reader of that one file
   and the state of a test cannot overwrite each other and no card spins on after the Core restarts. A test owns its
   key until its `delay.test` call settles, which the call's guard bounds, so nothing depends on a reply arriving; core
   status leaving `connected` cancels every test queued or in flight.
-- Every delay test goes through the one window `ProxiesAction` holds, `maxConcurrentDelayTests` wide across groups,
+- Every delay test goes through the one window `ProxiesAction` holds, `delayTestConcurrency` wide across groups,
   test URLs and requests; only a tap on a single node starts beside it. A node already queued or in flight under the
   same URL is awaited, not sent again. Cancelling aborts the calls in flight, which sends `$/cancel`, so the Core drops
   their probes and no reply to them lands; a `delay` event the Core had already sent still can. A Core that cannot be
