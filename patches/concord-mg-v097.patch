@@ -3482,10 +3482,10 @@ index 00000000..3e55b2ee
 +mod relay;
 diff --git a/crates/proxy/src/ninja/tests/relay.rs b/crates/proxy/src/ninja/tests/relay.rs
 new file mode 100644
-index 00000000..d2b48eaf
+index 00000000..9c5cc98a
 --- /dev/null
 +++ b/crates/proxy/src/ninja/tests/relay.rs
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,155 @@
 +use concord_common::{ConnEnd, ConnStep, ConnTiming, EndReason, Initiator};
 +use concord_config::{ProxyParse, parse_proxy};
 +use concord_net::{Meter, RelayEnd, relay};
@@ -3599,8 +3599,9 @@ index 00000000..d2b48eaf
 +    let ((), outcome, received) = tokio::join!(server, forwarding, application);
 +    assert_eq!(outcome.upload, UPLOAD.len() as u64);
 +    if let Some(message) = error {
-+        let RelayEnd::Error(err) = outcome.end else {
-+            panic!("expected a Ninja response error, got {:?}", outcome.end);
++        let err = match outcome.end {
++            RelayEnd::Error(err) | RelayEnd::SecondFailed(err) => err,
++            other => panic!("expected a Ninja response error, got {:?}", other),
 +        };
 +        let end = ConnEnd::of_error(&err);
 +        assert_eq!(end.reason, EndReason::Error);
@@ -4556,10 +4557,10 @@ index 00000000..fe6a3997
 +}
 diff --git a/crates/proxy/src/x365.rs b/crates/proxy/src/x365.rs
 new file mode 100644
-index 00000000..038c7275
+index 00000000..52187bcb
 --- /dev/null
 +++ b/crates/proxy/src/x365.rs
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,313 @@
 +use std::io;
 +use std::pin::Pin;
 +use std::sync::Arc;
@@ -4828,6 +4829,7 @@ index 00000000..038c7275
 +        };
 +        let exchange = async {
 +            client.write_all(b"ping").await.unwrap();
++            client.flush().await.unwrap();
 +            let mut reply = [0; 4];
 +            client.read_exact(&mut reply).await.unwrap();
 +            assert_eq!(&reply, b"pong");
