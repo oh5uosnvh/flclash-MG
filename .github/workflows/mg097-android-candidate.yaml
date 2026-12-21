@@ -72,7 +72,6 @@ jobs:
           CONCORD_MG_FIXTURE: ${{ github.workspace }}/test/fixtures/mg/profile.yaml
         run: |
           test=crates/proxy/tests/mg_app_fixture.rs
-          test ! -e "$test"
           cp "$GITHUB_WORKSPACE/test/fixtures/mg/profile_gate.rs" "$test"
           trap 'rm -f "$test"' EXIT
           cargo test --locked -p concord-proxy --test mg_app_fixture
