@@ -123,7 +123,8 @@ void main() {
     });
 
     test('decodes wrapped Base64 only for a local node list', () {
-      const links = 'trojan://pass@example.com:443#Hong Kong\n'
+      const links =
+          'trojan://pass@example.com:443#Hong Kong\n'
           'socks5://example.net:1080#New York';
       final encoded = base64Url.encode(utf8.encode(links)).replaceAll('=', '');
       final wrapped = '${encoded.substring(0, 20)}\n${encoded.substring(20)}';

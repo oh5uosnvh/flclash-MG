@@ -259,12 +259,15 @@ void main() {
     });
 
     testWidgets('rejects a batch with no decodable nodes', (tester) async {
-      when(() => mocks.api.decodeLinks(links)).thenAnswer(
-        (_) async => [const [], const [], const []],
-      );
+      when(
+        () => mocks.api.decodeLinks(links),
+      ).thenAnswer((_) async => [const [], const [], const []]);
       await expectBatchFailure(tester, links);
       final l10n = currentAppLocalizations;
-      expect(find.text(l10n.failedItem('#1', l10n.shareLinksInvalid)), findsOne);
+      expect(
+        find.text(l10n.failedItem('#1', l10n.shareLinksInvalid)),
+        findsOne,
+      );
       expect(container.read(profilesProvider), isEmpty);
       verifyNever(() => mocks.api.checkFile());
     });
