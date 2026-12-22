@@ -43,6 +43,7 @@ void main() {
       for (final name in ['B', 'C'])
         Group(
           type: GroupType.Selector,
+          hidden: false,
           name: name,
           now: '$name node 40',
           all: [
