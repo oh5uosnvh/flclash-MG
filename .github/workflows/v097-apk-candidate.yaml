@@ -1,0 +1,121 @@
+name: FlClash v0.9.7 signed ARM64 candidate
+
+on:
+  push:
+    branches: [ci/v097-apk-candidate]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v097-apk-candidate
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: '3.50.3'
+  NDK_VERSION: r28c
+  BUILD_TOOLS: '37.0.0'
+  GO_VERSION: '1.27.3'
+
+jobs:
+  apk:
+    if: >-
+      github.repository == 'oh5uosnvh/flclash-MG' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/ci/v097-apk-candidate' &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout official v0.9.7 app
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: false
+
+      - name: Install dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Analyze and run Dart regression
+        run: |
+          flutter analyze --no-fatal-infos
+          dart run tool/test.dart -- --reporter expanded
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android NDK
+        uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          link-to-sdk: true
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Run Android JVM tests
+        working-directory: android
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          printf 'flutter.sdk=%s\nsdk.dir=%s\n' "$FLUTTER_ROOT" "$ANDROID_HOME" > local.properties
+          wrapper="$FLUTTER_ROOT/bin/cache/artifacts/gradle_wrapper"
+          test -d "$wrapper" || flutter precache --android
+          cp -R "$wrapper/." .
+          chmod +x gradlew
+          ./gradlew :common:testDebugUnitTest :service:testDebugUnitTest :app:testDebugUnitTest :core:testDebugUnitTest :observer:testDebugUnitTest \
+            -Ptarget-platform=android-arm64 \
+            -x :app:compileFlutterBuildDebug -x :app:copyFlutterAssetsDebug
+
+      - name: Prepare candidate package identity
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('android/app/build.gradle.kts')
+          s = p.read_text()
+          s = s.replace('applicationId = "com.follow.clash"', 'applicationId = "com.follow.clash.rs"')
+          s = s.replace('                applicationIdSuffix = ".dev"\n', '')
+          p.write_text(s)
+          PY
+
+      - name: Build unsigned ARM64 APK
+        id: build
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          build_number=$(python3 -c "import re; print(re.search(r'^version: 0\\.9\\.7\\+([0-9]+)$', open('pubspec.yaml').read(), re.M).group(1))")
+          version_code=$((build_number + 2000))
+          echo "version_code=$version_code" >> "$GITHUB_OUTPUT"
+          test "$version_code" -gt 2032
+          dart tool/package.dart android --arch arm64 --targets apk --out "$RUNNER_TEMP/mg-unsigned"
+
+      - name: Sign and verify APK
+        env:
+          MG_RELEASE_KEYSTORE: ${{ secrets.MG_RELEASE_KEYSTORE }}
+          MG_RELEASE_STORE_PASSWORD: ${{ secrets.MG_RELEASE_STORE_PASSWORD }}
+          MG_ANDROID_RELEASE_CERT: ${{ vars.MG_ANDROID_RELEASE_CERT }}
+          EXPECTED_VERSION_CODE: ${{ steps.build.outputs.version_code }}
+          BUILD_TOOLS: ${{ env.BUILD_TOOLS }}
+        run: bash .github/scripts/sign-mg097-candidate.sh
+
+      - name: Upload signed ARM64 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlClash-v0.9.7-signed-arm64-${{ github.run_number }}-${{ github.run_attempt }}
+          path: dist-candidate/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
