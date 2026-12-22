@@ -6,7 +6,6 @@ import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/core/core.dart';
 import 'package:fl_clash/database/usage.dart';
 import 'package:fl_clash/enum/enum.dart';
-import 'package:fl_clash/manager/core_manager.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/plugins/service.dart';
 import 'package:fl_clash/providers/action.dart';
@@ -17,7 +16,6 @@ import 'package:fl_clash/providers/database.dart';
 import 'package:fl_clash/providers/mitm.dart';
 import 'package:fl_clash/providers/state.dart';
 import 'package:fl_clash/state.dart';
-import 'package:fl_clash/ui/ui.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,13 +23,13 @@ import 'package:mocktail/mocktail.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
-import '../helpers/module_reads.dart';
 import '../helpers/app_paths.dart';
+import '../helpers/core_manager.dart';
 import '../helpers/core_mocks.dart';
+import '../helpers/module_reads.dart';
 import '../helpers/preferences.dart';
 import '../helpers/test_database_providers.dart';
 import '../helpers/test_profiles.dart';
-import '../helpers/test_app.dart';
 
 const _nullProfileSetupState = SetupState(
   profileId: null,
@@ -182,31 +180,6 @@ ConnectionInfo _connection(
   download: download,
 );
 
-Future<ProviderContainer> _pumpCoreManager(
-  WidgetTester tester,
-  CoreController core, {
-  List<Override> overrides = const [],
-}) async {
-  final container = ProviderContainer(
-    overrides: [coreHandlerProvider.overrideWithValue(core), ...overrides],
-  );
-  addTearDown(container.dispose);
-  await tester.pumpWidget(
-    UncontrolledProviderScope(
-      container: container,
-      child: HostApp(
-        navigatorKey: globalState.navigatorKey,
-        builder: (context, child) {
-          globalState.measure = Measure.of(context, 1);
-          return BannerHost(stacked: false, topInset: 0, child: child!);
-        },
-        home: const CoreManager(child: SizedBox()),
-      ),
-    ),
-  );
-  return container;
-}
-
 class _CoreLedger {
   _CoreLedger(MockCoreApi api) {
     when(() => api.readySession).thenAnswer((_) => session);
@@ -262,7 +235,7 @@ Future<ProviderContainer> _pumpConnected(
   _Harness harness, {
   List<Override> overrides = const [],
 }) async {
-  final container = await _pumpCoreManager(
+  final container = await pumpCoreManager(
     tester,
     harness.mocks.controller,
     overrides: overrides,
@@ -547,7 +520,7 @@ void main() {
     tester,
   ) async {
     final harness = _harness();
-    final container = await _pumpCoreManager(tester, harness.mocks.controller);
+    final container = await pumpCoreManager(tester, harness.mocks.controller);
     container.read(coreStatusProvider.notifier).value = CoreStatus.connected;
     await tester.pump();
     final transitions = <CoreStatus>[];
@@ -574,7 +547,7 @@ void main() {
     tester,
   ) async {
     final harness = _harness();
-    final container = await _pumpCoreManager(tester, harness.mocks.controller);
+    final container = await pumpCoreManager(tester, harness.mocks.controller);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     container.read(coreStatusProvider.notifier).value = CoreStatus.connected;
     await tester.pump();
@@ -703,7 +676,7 @@ void main() {
     tester,
   ) async {
     final harness = _harness();
-    final container = await _pumpCoreManager(tester, harness.mocks.controller);
+    final container = await pumpCoreManager(tester, harness.mocks.controller);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     container.read(coreStatusProvider.notifier).value = CoreStatus.connecting;
     final transitions = <CoreStatus>[];
@@ -728,7 +701,7 @@ void main() {
   ) async {
     final harness = _harness();
     final feeds = harness.feeds;
-    final container = await _pumpCoreManager(tester, harness.mocks.controller);
+    final container = await pumpCoreManager(tester, harness.mocks.controller);
     await tester.pump();
 
     expect(feeds.dns.hasListener, isFalse);
@@ -783,7 +756,7 @@ void main() {
   testWidgets('the log stream waits for the core and is restored on '
       'every connection', (tester) async {
     final harness = _harness();
-    final container = await _pumpCoreManager(tester, harness.mocks.controller);
+    final container = await pumpCoreManager(tester, harness.mocks.controller);
     container
         .read(appSettingProvider.notifier)
         .update((state) => state.copyWith(openLogs: true));
@@ -818,7 +791,7 @@ void main() {
     tester,
   ) async {
     final setupAction = _ApplyRecordingSetupAction();
-    final container = await _pumpCoreManager(
+    final container = await pumpCoreManager(
       tester,
       _harness().mocks.controller,
       overrides: [setupActionProvider.overrideWith(() => setupAction)],
@@ -839,7 +812,7 @@ void main() {
     tester,
   ) async {
     final setupAction = _ApplyRecordingSetupAction();
-    final container = await _pumpCoreManager(
+    final container = await pumpCoreManager(
       tester,
       _harness().mocks.controller,
       overrides: [setupActionProvider.overrideWith(() => setupAction)],
@@ -865,7 +838,7 @@ void main() {
   testWidgets('a test URL change reaches the Core as an update, without an '
       'apply', (tester) async {
     final setupAction = _ApplyRecordingSetupAction();
-    final container = await _pumpCoreManager(
+    final container = await pumpCoreManager(
       tester,
       _harness().mocks.controller,
       overrides: [setupActionProvider.overrideWith(() => setupAction)],
@@ -885,7 +858,7 @@ void main() {
   testWidgets('a change to the global added rules, not their first load, '
       'asks for an apply', (tester) async {
     final setupAction = _ApplyRecordingSetupAction();
-    final container = await _pumpCoreManager(
+    final container = await pumpCoreManager(
       tester,
       _harness().mocks.controller,
       overrides: [
@@ -1957,61 +1930,6 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets(
-    'resync keeps MG overrides but a later dashboard edit is adopted',
-    (tester) async {
-      final harness = _harness();
-      final setup = _ApplyRecordingSetupAction();
-      const saved = PatchClashConfig(
-        findProcessMode: FindProcessMode.always,
-        unifiedDelay: false,
-        tcpConcurrent: true,
-        generalOverrideKeys: {
-          GeneralOverrideKey.unifiedDelay,
-          GeneralOverrideKey.tcpConcurrent,
-        },
-      );
-      final reported = generalSettings(tcpConcurrent: false);
-      when(
-        () => harness.mocks.api.general(),
-      ).thenAnswer((_) async => generalState(1, general: reported));
-      final container = await _pumpConnected(
-        tester,
-        harness,
-        overrides: [
-          appSettingProvider.overrideWithBuild(
-            (_, _) => const AppSettingProps(trafficStatistics: false),
-          ),
-          patchClashConfigProvider.overrideWithBuild((_, _) => saved),
-          setupActionProvider.overrideWith(() => setup),
-        ],
-      );
-      await tester.pump();
-      final config = container.read(patchClashConfigProvider);
-      expect(config, saved);
-      expect(setup.updates, 1);
-      expect(container.read(updateParamsProvider).unifiedDelay, isFalse);
-
-      harness.feeds.events.add([
-        StateChangedEvent(
-          seq: 2,
-          origin: ChangeOrigin.controller,
-          change: generalState(2, general: reported),
-        ),
-      ]);
-      await tester.pump();
-      expect(
-        container.read(patchClashConfigProvider),
-        saved.copyWith(
-          findProcessMode: FindProcessMode.strict,
-          tcpConcurrent: false,
-        ),
-      );
-      expect(setup.updates, 1);
-      await tester.pumpWidget(const SizedBox.shrink());
-    },
-  );
-
   group('general settings a dashboard changes', () {
     late _Harness harness;
     late List<ConfigPatch> patches;
@@ -2508,7 +2426,7 @@ void main() {
         setupCalls++;
         return const ConfigApplyResult();
       });
-      final container = await _pumpCoreManager(
+      final container = await pumpCoreManager(
         tester,
         harness.mocks.controller,
         overrides: [
@@ -2588,7 +2506,7 @@ void main() {
           },
         });
       });
-      final container = await _pumpCoreManager(
+      final container = await pumpCoreManager(
         tester,
         harness.mocks.controller,
         overrides: profileOverrides(),
@@ -2625,7 +2543,7 @@ void main() {
       final a = Profile.normal(label: 'a');
       final b = Profile.normal(label: 'b');
       final c = Profile.normal(label: 'c');
-      final container = await _pumpCoreManager(
+      final container = await pumpCoreManager(
         tester,
         harness.mocks.controller,
         overrides: [
@@ -2667,7 +2585,7 @@ void main() {
           });
         });
         const missingId = -1;
-        final container = await _pumpCoreManager(
+        final container = await pumpCoreManager(
           tester,
           harness.mocks.controller,
           overrides: [

@@ -37,10 +37,10 @@ file-lines test/features/custom_profile_views_test.dart 2094
 file-lines test/features/custom_quick_edit_test.dart 1333
 file-lines test/features/list_editor_page_test.dart 702
 file-lines test/features/profile_views_test.dart 1060
-file-lines test/manager/core_manager_test.dart 3097
+file-lines test/manager/core_manager_test.dart 3070
 file-lines test/manager/window_header_test.dart 791
 file-lines test/manager/window_manager_test.dart 792
-file-lines test/models/config_test.dart 1786
+file-lines test/models/config_test.dart 1779
 file-lines test/pages/editor_keyboard_test.dart 710
 file-lines test/pages/editor_load_test.dart 836
 file-lines test/pages/home_test.dart 2863
@@ -56,7 +56,7 @@ file-lines test/providers/custom_import_test.dart 1889
 file-lines test/providers/custom_state_test.dart 1752
 file-lines test/providers/database_test.dart 1245
 file-lines test/providers/mitm_modules_action_test.dart 1155
-file-lines test/providers/proxies_action_test.dart 1299
+file-lines test/providers/proxies_action_test.dart 758
 file-lines test/providers/resource_refresh_test.dart 1284
 file-lines test/providers/routed_probe_test.dart 1345
 file-lines test/providers/setup_action_test.dart 8558

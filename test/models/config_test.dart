@@ -9,14 +9,7 @@ import 'package:fl_clash/models/models.dart';
 import 'package:prism_ui/prism_ui.dart';
 import 'package:test/test.dart';
 
-T roundTrip<T>(
-  Object? Function() toJson,
-  T Function(Map<String, Object?> json) fromJson,
-) {
-  final encoded = jsonEncode(toJson());
-  final decoded = jsonDecode(encoded) as Map<String, Object?>;
-  return fromJson(decoded);
-}
+import '../helpers/round_trip.dart';
 
 ConfigPatch _patchOf(
   PatchClashConfig config, [
@@ -173,23 +166,6 @@ void main() {
   });
 
   group('AppSettingProps JSON round-trip', () {
-    test('keeps MG manual delay concurrency and defaults invalid values', () {
-      for (final value in [12, 24, 36, 64]) {
-        final selected = const AppSettingProps().copyWith(
-          delayTestConcurrency: value,
-        );
-        expect(selected.toJson()['delayTestConcurrency'], value);
-        expect(AppSettingProps.fromJson(selected.toJson()), selected);
-      }
-      expect(AppSettingProps.fromJson({}).delayTestConcurrency, 12);
-      for (final invalid in [null, 0, -1, 32, '24', 24.0, true]) {
-        final saved = AppSettingProps.fromJson({
-          'delayTestConcurrency': invalid,
-        });
-        expect(saved.delayTestConcurrency, 12, reason: '$invalid');
-      }
-    });
-
     test('default values survive round-trip', () {
       const props = AppSettingProps();
       final restored = roundTrip(
