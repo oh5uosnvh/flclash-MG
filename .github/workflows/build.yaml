@@ -131,6 +131,13 @@ jobs:
           - platform: macos
             os: macos-latest
     steps:
+      - name: Configure Windows checkout
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -157,10 +164,6 @@ jobs:
             services/tunnel
             plugins/bridge/rust
           cache-directories: .dart_tool/hooks_runner
-
-      - name: Enable git long paths (Windows)
-        if: matrix.platform == 'windows'
-        run: git config --global core.longpaths true
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -453,6 +456,13 @@ jobs:
           $cargoPath = "$env:USERPROFILE\.cargo\bin"
           Add-Content $env:GITHUB_PATH $cargoPath
 
+      - name: Configure Windows checkout
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -496,10 +506,6 @@ jobs:
       - name: Setup Gradle
         if: startsWith(matrix.platform,'android')
         uses: gradle/actions/setup-gradle@v6
-
-      - name: Enable git long paths (Windows)
-        if: startsWith(matrix.os, 'windows')
-        run: git config --global core.longpaths true
 
       - *install-nasm
 
