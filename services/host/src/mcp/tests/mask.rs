@@ -6,7 +6,7 @@ use concord_config::keys::GROUP_T0;
 use concord_config::read_document;
 use serde_json::Value as Json;
 
-use crate::mask::{SHOWN, masked, section};
+use crate::mask::{masked, section, SHOWN};
 
 const PROFILE: &str = include_str!("../../../tests/mcp_profile.yaml");
 const SECRET: &str = "s3cr3t";
