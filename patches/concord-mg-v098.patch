@@ -1,0 +1,744 @@
+diff --git a/crates/config/src/proxy/parse.rs b/crates/config/src/proxy/parse.rs
+index 8ea3e64..2ff50fc 100644
+--- a/crates/config/src/proxy/parse.rs
++++ b/crates/config/src/proxy/parse.rs
+@@ -12,6 +12,7 @@ mod easytier;
+ mod masque;
+ mod naive;
+ mod transport;
++mod trojan;
+ mod trusttunnel;
+ use self::transport::{shadow_tls_opts, smux_opts, transport};
+ mod wireguard;
+@@ -267,7 +268,7 @@ fn parse_typed(
+         f.ignore("tlsmirror-opts", "this type does not use TLSMirror");
+     }
+     let common = common_opts(f)?;
+-    let smux = smux_opts(f)?;
++    let mut smux = smux_opts(f)?;
+     if type_name == "direct" {
+         f.ignore("dialer-proxy", "a direct node connects by itself");
+     }
+@@ -279,7 +280,7 @@ fn parse_typed(
+         "ss" => ProxyKind::Ss(parse_ss(f)?),
+         "vmess" => ProxyKind::Vmess(Box::new(parse_vmess(f)?)),
+         "vless" => ProxyKind::Vless(Box::new(parse_vless(f)?)),
+-        "trojan" => ProxyKind::Trojan(Box::new(parse_trojan(f)?)),
++        "trojan" => ProxyKind::Trojan(Box::new(trojan::parse_trojan(f, &mut smux)?)),
+         "hysteria2" => ProxyKind::Hysteria2(Box::new(parse_hysteria2(f)?)),
+         "tuic" => ProxyKind::Tuic(Box::new(parse_tuic(f)?)),
+         "anytls" => ProxyKind::AnyTls(Box::new(parse_anytls(f)?)),
+@@ -389,36 +390,6 @@ fn parse_vless(f: &mut Fields<'_>) -> R<VlessOpts> {
+     })
+ }
+ 
+-fn parse_trojan(f: &mut Fields<'_>) -> R<TrojanOpts> {
+-    let (server, port) = server_port(f)?;
+-    let password = f.req_string("password")?;
+-    let mut tls = tls_opts(f, "sni")?;
+-    tls.enabled = true;
+-    let network = f.string("network")?;
+-    // mihomo's trojan speaks only ws and grpc; any other network is plain TCP.
+-    let transport = match transport(f, &network)? {
+-        Transport::H2(_) | Transport::Http(_) => Transport::Tcp,
+-        other => other,
+-    };
+-    ignore_ws_reality(f, &tls, &transport);
+-    let ss = match f.sub("ss-opts")? {
+-        Some(mut o) => Some(TrojanSsOpts {
+-            enabled: o.boolean("enabled")?,
+-            method: o.string("method")?,
+-            password: o.string("password")?,
+-        }),
+-        None => None,
+-    };
+-    Ok(TrojanOpts {
+-        server,
+-        port,
+-        password,
+-        tls,
+-        transport,
+-        ss,
+-    })
+-}
+-
+ fn port_or_ports(f: &mut Fields<'_>, port: u16, ports_key: &str, what: &str) -> R<String> {
+     let ports = f.string(ports_key)?;
+     if port == 0 && ports.is_empty() {
+diff --git a/crates/config/src/proxy/parse/trojan.rs b/crates/config/src/proxy/parse/trojan.rs
+new file mode 100644
+index 0000000..f822656
+--- /dev/null
++++ b/crates/config/src/proxy/parse/trojan.rs
+@@ -0,0 +1,75 @@
++use super::*;
++
++pub(super) fn parse_trojan(f: &mut Fields<'_>, smux: &mut Option<SmuxOpts>) -> R<TrojanOpts> {
++    let (server, port) = server_port(f)?;
++    let password = f.req_string("password")?;
++    let fastup = f.raw("password").and_then(Value::as_str).and_then(|text| {
++        let split = text.len().checked_sub("#fastup".len())?;
++        let marker = text.get(split..)?;
++        marker
++            .eq_ignore_ascii_case("#fastup")
++            .then(|| &text[..split])
++    });
++    let enabled = fastup.is_some();
++    let password = fastup.map_or(password, str::to_owned);
++    let mpw = if enabled {
++        modifier(f)?
++    } else {
++        f.ignore("mpw", "only marked FastUP nodes use a password modifier");
++        String::new()
++    };
++    let mut tls = tls_opts(f, "sni")?;
++    tls.enabled = true;
++    if enabled && tls.client_fingerprint.is_empty() {
++        tls.client_fingerprint = "chrome".to_string();
++    }
++    // Pre1 selects FastUP by the password marker. An explicit mux map wins.
++    if smux.is_none() && enabled {
++        *smux = Some(SmuxOpts {
++            enabled: true,
++            protocol: "h2mux".to_string(),
++            ..SmuxOpts::default()
++        });
++    }
++    let network = f.string("network")?;
++    // mihomo's trojan speaks only ws and grpc; any other network is plain TCP.
++    let transport = match transport(f, &network)? {
++        Transport::H2(_) | Transport::Http(_) => Transport::Tcp,
++        other => other,
++    };
++    ignore_ws_reality(f, &tls, &transport);
++    let ss = match f.sub("ss-opts")? {
++        Some(mut o) => Some(TrojanSsOpts {
++            enabled: o.boolean("enabled")?,
++            method: o.string("method")?,
++            password: o.string("password")?,
++        }),
++        None => None,
++    };
++    Ok(TrojanOpts {
++        server,
++        port,
++        password,
++        mpw,
++        tls,
++        transport,
++        ss,
++    })
++}
++
++fn modifier(f: &mut Fields<'_>) -> R<String> {
++    match f.raw("mpw") {
++        Some(Value::Number(n)) if let Some(number) = n.as_f64().filter(|_| n.is_f64()) => {
++            // The weak Go decoder uses FormatFloat(value, 'E', -1, 64).
++            let scientific = format!("{number:E}");
++            let (mantissa, exponent) = scientific.rsplit_once('E').unwrap_or((&scientific, "0"));
++            let exponent = exponent.parse::<i32>().unwrap_or_default();
++            Ok(format!("{mantissa}E{exponent:+03}"))
++        }
++        Some(Value::Bool(_)) => Err(ConfigError::new(
++            "'mpw' expected type 'string', got unconvertible type 'bool'",
++        )
++        .into()),
++        _ => Ok(f.string("mpw")?),
++    }
++}
+diff --git a/crates/config/src/proxy/types.rs b/crates/config/src/proxy/types.rs
+index 7c1232c..5f9493b 100644
+--- a/crates/config/src/proxy/types.rs
++++ b/crates/config/src/proxy/types.rs
+@@ -343,6 +343,7 @@ pub struct TrojanOpts {
+     pub server: String,
+     pub port: u16,
+     pub password: String,
++    pub mpw: String,
+     pub tls: TlsOpts,
+     pub transport: Transport,
+     pub ss: Option<TrojanSsOpts>,
+diff --git a/crates/config/src/share_link/encode.rs b/crates/config/src/share_link/encode.rs
+index 6cd2809..97b68dd 100644
+--- a/crates/config/src/share_link/encode.rs
++++ b/crates/config/src/share_link/encode.rs
+@@ -423,6 +423,14 @@ fn trojan(f: &Fields<'_>) -> String {
+     }
+     set_if(&mut query, "fp", f.str("client-fingerprint"));
+     set_if(&mut query, "pcs", f.str("fingerprint"));
++    let password = f.str("password");
++    if password.to_ascii_lowercase().ends_with("#fastup") {
++        // The bare share link cannot express an explicit mux override.
++        if f.raw("smux").is_some_and(Value::is_object) {
++            return String::new();
++        }
++        set_if(&mut query, "mpw", f.str("mpw"));
++    }
+     share_url(
+         "trojan",
+         Some(user_text(&f.str("password"), None)),
+diff --git a/crates/config/src/share_link/v2ray.rs b/crates/config/src/share_link/v2ray.rs
+index 2b7ae0e..e4e7253 100644
+--- a/crates/config/src/share_link/v2ray.rs
++++ b/crates/config/src/share_link/v2ray.rs
+@@ -102,6 +102,7 @@ pub(super) fn decode_trojan(
+     }
+     map.insert("client-fingerprint".into(), text(client_fingerprint(&link)));
+     insert_text(&mut map, "fingerprint", link.get("pcs"));
++    insert_text(&mut map, "mpw", link.get("mpw"));
+     out.push(map);
+ }
+ 
+diff --git a/crates/config/tests/fastup.rs b/crates/config/tests/fastup.rs
+new file mode 100644
+index 0000000..2abec84
+--- /dev/null
++++ b/crates/config/tests/fastup.rs
+@@ -0,0 +1,101 @@
++use concord_config::proxy::{ProxyDef, ProxyKind};
++use concord_config::{Capabilities, parse_proxy};
++use serde_json::{Value, json};
++
++fn def(extra: Value) -> ProxyDef {
++    let mut node = json!({
++        "name": "trojan-fixture", "type": "trojan", "server": "127.0.0.1",
++        "port": 443, "password": "fixture-password",
++    });
++    node.as_object_mut()
++        .unwrap()
++        .extend(extra.as_object().unwrap().clone());
++    parse_proxy(node.as_object().unwrap(), &Capabilities::full()).unwrap()
++}
++
++fn fingerprint(def: &ProxyDef) -> &str {
++    let ProxyKind::Trojan(trojan) = &def.kind else {
++        panic!("expected Trojan");
++    };
++    &trojan.tls.client_fingerprint
++}
++
++#[test]
++fn fastup_defaults_to_h2mux_only_without_a_mapping() {
++    for extra in [
++        json!({"password": "fixture-password#fastup"}),
++        json!({"password": "fixture-password#fastup", "mpw": "fixture-mpw"}),
++        json!({"password": "fixture-password#FASTUP", "mpw": "fixture-mpw", "smux": false}),
++        json!({"password": "fixture-password#FastUp", "mpw": "fixture-mpw", "smux": null}),
++    ] {
++        let node = def(extra);
++        assert_eq!(fingerprint(&node), "chrome");
++        let mux = node.smux.as_ref().unwrap();
++        assert!(mux.enabled);
++        assert_eq!(mux.protocol, "h2mux");
++    }
++
++    for mux in [json!({}), json!({"enabled": false})] {
++        let node = def(
++            json!({"password": "fixture-password#fastup", "mpw": "fixture-mpw",
++                              "smux": mux, "client-fingerprint": "none"}),
++        );
++        assert_eq!(fingerprint(&node), "none");
++        assert!(!node.smux.unwrap().enabled);
++    }
++    let node = def(
++        json!({"password": "fixture-password#fastup", "mpw": "fixture-mpw",
++                         "client-fingerprint": "firefox",
++                         "smux": {"enabled": true, "protocol": "yamux", "only-tcp": true}}),
++    );
++    assert_eq!(fingerprint(&node), "firefox");
++    let mux = node.smux.unwrap();
++    assert!(mux.enabled && mux.only_tcp);
++    assert_eq!(mux.protocol, "yamux");
++}
++
++#[test]
++fn fastup_requires_a_marker_even_with_an_mpw() {
++    for extra in [
++        json!({}),
++        json!({"mpw": ""}),
++        json!({"mpw": null}),
++        json!({"mpw": "fixture-mpw"}),
++    ] {
++        let node = def(extra);
++        assert_eq!(fingerprint(&node), "");
++        assert!(node.smux.is_none());
++        let ProxyKind::Trojan(trojan) = node.kind else {
++            panic!("expected Trojan");
++        };
++        assert_eq!(trojan.password, "fixture-password");
++        assert!(trojan.mpw.is_empty());
++    }
++    for (value, expected) in [(json!(42), "42"), (json!(0.0625), "6.25E-02")] {
++        let node = def(json!({"password": "fixture-password#fastup", "mpw": value}));
++        assert_eq!(node.smux.as_ref().unwrap().protocol, "h2mux");
++        assert_eq!(fingerprint(&node), "chrome");
++        let ProxyKind::Trojan(trojan) = node.kind else {
++            panic!("expected Trojan");
++        };
++        assert_eq!(trojan.mpw, expected);
++        assert_eq!(trojan.password, "fixture-password");
++    }
++}
++
++#[test]
++fn fastup_share_link_preserves_the_marker_and_password_modifier() {
++    use concord_config::share_link::{decode_link, encode_link};
++
++    let mut raw = json!({
++        "name": "fixture", "type": "trojan", "server": "test.invalid", "port": 443,
++        "password": "fixture-password#FaStUP", "mpw": "fixture-mpw-ü",
++    });
++    let encoded = encode_link(raw.as_object().unwrap());
++    assert!(encoded.contains("%23FaStUP@"));
++    let decoded = &decode_link(&encoded)[0];
++    assert_eq!(decoded["password"], raw["password"]);
++    assert_eq!(decoded["mpw"], raw["mpw"]);
++    raw["smux"] = json!({"enabled": false});
++    assert!(encode_link(raw.as_object().unwrap()).is_empty());
++}
+diff --git a/crates/proxy/src/anytls/mod.rs b/crates/proxy/src/anytls/mod.rs
+index 96aae3c..b0d6291 100644
+--- a/crates/proxy/src/anytls/mod.rs
++++ b/crates/proxy/src/anytls/mod.rs
+@@ -180,6 +180,20 @@ fn interval(seconds: u32) -> Duration {
+     }
+ }
+ 
++fn shanlian_preamble(password: &str) -> Option<[u8; 32]> {
++    let mut credential = [0; 32];
++    hex::decode_to_slice(password.strip_suffix("#SL")?, &mut credential).ok()?;
++    Some(credential)
++}
++
++fn anytls_fingerprint(configured: &str, shanlian: bool) -> &str {
++    if shanlian && configured.is_empty() {
++        "chrome"
++    } else {
++        configured
++    }
++}
++
+ fn build_node(
+     def: &ProxyDef,
+     opts: &AnyTlsOpts,
+@@ -187,15 +201,23 @@ fn build_node(
+ ) -> Result<Arc<AnyTls>, BuildError> {
+     let mut tls = opts.tls.clone();
+     tls.enabled = true;
++    let shanlian = shanlian_preamble(&opts.password);
++    tls.client_fingerprint =
++        anytls_fingerprint(&opts.tls.client_fingerprint, shanlian.is_some()).to_string();
+     let link = simple_link(def, &opts.server, opts.port, &tls, ctx)?;
+-    let mut password = [0u8; 32];
+-    password.copy_from_slice(&Sha256::digest(opts.password.as_bytes()));
++    let (password, metadata) = match shanlian {
++        Some(preamble) => (preamble, "sing-anytls/0.0.11".to_string()),
++        None => (
++            Sha256::digest(opts.password.as_bytes()).into(),
++            opts.client_metadata.clone(),
++        ),
++    };
+     Ok(Arc::new(AnyTls {
+         info: link.egress.info(def, &opts.server, opts.port),
+         link,
+         password,
+         padding: Arc::new(ArcSwap::from_pointee(Padding::default_scheme())),
+-        metadata: opts.client_metadata.clone(),
++        metadata,
+         pool: Pool::new(
+             opts.disable_reuse,
+             opts.min_idle_session as usize,
+diff --git a/crates/proxy/src/anytls/tests.rs b/crates/proxy/src/anytls/tests.rs
+index 2b6c88f..19badb9 100644
+--- a/crates/proxy/src/anytls/tests.rs
++++ b/crates/proxy/src/anytls/tests.rs
+@@ -13,7 +13,7 @@ use concord_config::proxy::ProxyKind;
+ use concord_config::{Capabilities, parse_proxy};
+ use concord_tls::TrustStore;
+ use serde_json::json;
+-use tokio::io::AsyncReadExt;
++use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+ use tokio::net::TcpListener;
+ use tokio::sync::mpsc;
+ use tokio_util::sync::CancellationToken;
+@@ -23,10 +23,24 @@ use super::AnyTls;
+ use crate::ctx::BuildCtx;
+ use crate::testing::{HeldLookup, test_env};
+ 
++/// A TLS server that takes every connection and reads what comes without answering.
++fn local_acceptor() -> tokio_rustls::TlsAcceptor {
++    let made = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
++    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
++    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
++        rustls::crypto::aws_lc_rs::default_provider(),
++    ))
++    .with_safe_default_protocol_versions()
++    .unwrap()
++    .with_no_client_auth()
++    .with_single_cert(vec![made.cert.der().clone()], key.into())
++    .unwrap();
++    tokio_rustls::TlsAcceptor::from(Arc::new(config))
++}
++
+ /// A TLS server that takes every connection and reads what comes without answering.
+ async fn silent_server() -> (u16, Arc<AtomicUsize>) {
+-    let (config, _) = concord_test_support::localhost_tls(rustls::DEFAULT_VERSIONS);
+-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
++    let acceptor = local_acceptor();
+     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+     let port = listener.local_addr().unwrap().port();
+     let accepted = Arc::new(AtomicUsize::new(0));
+@@ -361,3 +375,135 @@ async fn sid_exhaustion_retires_session_and_dials_fresh_connection() {
+     .await
+     .expect("session tasks did not exit");
+ }
++
++const MARKED: &str = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF#SL";
++
++fn variant(port: u16, password: &str, fingerprint: &str) -> Arc<AnyTls> {
++    let raw = json!({
++        "name": "anytls-fixture", "type": "anytls", "server": "localhost", "port": port,
++        "password": password, "client-fingerprint": fingerprint, "client-metadata": "fixture-meta",
++        "sni": "localhost", "skip-cert-verify": true,
++    });
++    let def = parse_proxy(raw.as_object().unwrap(), &Capabilities::full()).unwrap();
++    let ProxyKind::AnyTls(opts) = &def.kind else {
++        unreachable!()
++    };
++    super::build_node(
++        &def,
++        opts,
++        &BuildCtx::new(
++            TrustStore::new(b"", Vec::new()),
++            crate::testing::test_tasks(),
++        ),
++    )
++    .unwrap()
++}
++
++#[test]
++fn shanlian_requires_exact_marker_and_valid_hex_to_override_stock_anytls() {
++    let marked = variant(443, MARKED, "");
++    assert_eq!(marked.metadata, "sing-anytls/0.0.11");
++    assert_eq!(
++        marked.password,
++        [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]
++            .repeat(4)
++            .as_slice()
++    );
++    assert_eq!(super::anytls_fingerprint("", true), "chrome");
++    assert_eq!(super::anytls_fingerprint("chrome120", true), "chrome120");
++    assert_eq!(super::anytls_fingerprint("none", true), "none");
++    assert_eq!(super::anytls_fingerprint("", false), "");
++
++    for (password, expected) in [
++        (
++            "a".repeat(64),
++            "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb",
++        ),
++        (
++            "#SL".to_string(),
++            "db1fc7243afd5fc6d01e3325de3adfc485c123e96d5676880357f56251db9092",
++        ),
++        (
++            format!("{}#SL", "z".repeat(64)),
++            "a8462a2559009318fc27b829af0549e365a57a3537eb17a303d9b8e4a98fa708",
++        ),
++        (
++            format!("{}#sl", "a".repeat(64)),
++            "f30f1e57735932b753513286be3d5e6e7292353a08e4bf388110d1e51db54c1f",
++        ),
++    ] {
++        let stock = variant(443, &password, "");
++        assert_eq!(hex::encode(stock.password), expected);
++        assert_eq!(stock.metadata, "fixture-meta");
++    }
++}
++
++async fn read_frame(io: &mut (impl AsyncRead + Unpin)) -> (u8, u32, Vec<u8>) {
++    let cmd = io.read_u8().await.unwrap();
++    let sid = io.read_u32().await.unwrap();
++    let mut body = vec![0; usize::from(io.read_u16().await.unwrap())];
++    io.read_exact(&mut body).await.unwrap();
++    (cmd, sid, body)
++}
++
++#[tokio::test]
++async fn shanlian_wire_uses_raw_preamble_and_fixed_metadata_over_native_tls() {
++    use std::time::Duration;
++
++    use super::frame::{CMD_PSH, CMD_SETTINGS, CMD_SYN, CMD_WASTE, frame};
++
++    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let outbound = variant(listener.local_addr().unwrap().port(), MARKED, "");
++    let acceptor = local_acceptor();
++    let peer = tokio::spawn(async move {
++        let (tcp, _) = listener.accept().await.unwrap();
++        let mut conn = acceptor.accept(tcp).await.unwrap();
++        let mut preamble = [0u8; 32];
++        conn.read_exact(&mut preamble).await.unwrap();
++        assert_eq!(
++            preamble,
++            [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]
++                .repeat(4)
++                .as_slice()
++        );
++        assert_eq!(conn.read_u16().await.unwrap(), 30);
++        let mut padding = [1; 30];
++        conn.read_exact(&mut padding).await.unwrap();
++        assert_eq!(padding, [0; 30]);
++
++        let (cmd, sid, settings) = read_frame(&mut conn).await;
++        assert_eq!((cmd, sid), (CMD_SETTINGS, 0));
++        let text = std::str::from_utf8(&settings).unwrap();
++        assert_eq!(
++            text,
++            "v=2\nclient=sing-anytls/0.0.11\npadding-md5=75cff2ad89aadf5e257059ee571ebe11"
++        );
++        assert_eq!(read_frame(&mut conn).await, (CMD_SYN, 1, Vec::new()));
++        let mut upload = Vec::new();
++        while upload.len() < b"\x03\x0cfixture.test\x01\xbbping".len() {
++            let (cmd, sid, data) = read_frame(&mut conn).await;
++            if cmd != CMD_WASTE {
++                assert_eq!((cmd, sid), (CMD_PSH, 1));
++                upload.extend(data);
++            }
++        }
++        assert_eq!(upload, b"\x03\x0cfixture.test\x01\xbbping");
++        conn.write_all(&frame(CMD_PSH, 1, b"pong")).await.unwrap();
++        conn.flush().await.unwrap();
++    });
++    let env = test_env();
++    let cx = DialCx::new(&env, Initiator::Direct, None);
++    tokio::time::timeout(Duration::from_secs(5), async {
++        let mut stream = outbound
++            .connect(&cx, &Address::new("fixture.test", 443))
++            .await
++            .unwrap();
++        stream.write_all(b"ping").await.unwrap();
++        let mut echoed = [0; 4];
++        stream.read_exact(&mut echoed).await.unwrap();
++        assert_eq!(&echoed, b"pong");
++    })
++    .await
++    .unwrap();
++    crate::testing::settled(peer).await;
++}
+diff --git a/crates/proxy/src/trojan.rs b/crates/proxy/src/trojan.rs
+index 9df222e..d0b1fe1 100644
+--- a/crates/proxy/src/trojan.rs
++++ b/crates/proxy/src/trojan.rs
+@@ -6,6 +6,7 @@ use concord_common::{
+     Address, BoxStream, DialCx, Outbound, OutboundInfo, PacketBuf, PacketSession,
+ };
+ use concord_config::proxy::{ProxyDef, TrojanOpts};
++use md5::Md5;
+ use sha2::{Digest, Sha224};
+ use shadowsocks::context::SharedContext;
+ use shadowsocks::crypto::CipherKind;
+@@ -78,7 +79,20 @@ struct Trojan {
+ }
+ 
+ pub(crate) fn password_key(password: &str) -> [u8; 56] {
+-    let digest = Sha224::digest(password.as_bytes());
++    password_key_with_modifier(password, "")
++}
++
++fn password_key_with_modifier(password: &str, mpw: &str) -> [u8; 56] {
++    let digest = if mpw.is_empty() {
++        Sha224::digest(password.as_bytes())
++    } else {
++        let mut md5 = Md5::new();
++        md5.update(password.as_bytes());
++        md5.update(mpw.as_bytes());
++        let mut effective = [0; 32];
++        let _ = hex::encode_to_slice(md5.finalize(), &mut effective);
++        Sha224::digest(effective)
++    };
+     let mut out = [0u8; 56];
+     let _ = hex::encode_to_slice(digest, &mut out);
+     out
+@@ -321,11 +335,19 @@ pub(crate) fn build(
+     Ok(Arc::new(Trojan {
+         info: link.egress.info(def, &opts.server, opts.port),
+         link,
+-        key: password_key(&opts.password),
++        key: if opts.mpw.is_empty() {
++            password_key(&opts.password)
++        } else {
++            password_key_with_modifier(&opts.password, &opts.mpw)
++        },
+         ss: ss_layer(opts)?,
+     }))
+ }
+ 
++#[cfg(test)]
++#[path = "trojan_fastup_tests.rs"]
++mod fastup_tests;
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -338,6 +360,14 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn fastup_key_matches_go_for_a_utf8_modifier() {
++        assert_eq!(
++            &password_key_with_modifier("fixture-password", "fixture-mpw-ü"),
++            b"36e35b7ea2a8172c64bf0fd64828b83b4dedd7e9f092c29176db81f4"
++        );
++    }
++
+     #[test]
+     fn frames_round_trip() {
+         let dst = Address::new("example.com", 53);
+diff --git a/crates/proxy/src/trojan_fastup_tests.rs b/crates/proxy/src/trojan_fastup_tests.rs
+new file mode 100644
+index 0000000..b4dec76
+--- /dev/null
++++ b/crates/proxy/src/trojan_fastup_tests.rs
+@@ -0,0 +1,142 @@
++#![allow(
++    clippy::disallowed_methods,
++    clippy::unwrap_used,
++    reason = "the test runs a local TLS peer"
++)]
++
++use std::sync::Arc;
++use std::time::Duration;
++
++use bytes::Bytes;
++use concord_common::{Address, DialCx, Initiator, Outbound};
++use concord_config::{Capabilities, parse_proxy};
++use serde_json::{Value, json};
++use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
++use tokio::net::TcpListener;
++use tokio::sync::oneshot;
++
++use super::{BuildCtx, CRLF};
++use crate::testing::{settled, test_env};
++
++const KEY: &[u8] = b"36e35b7ea2a8172c64bf0fd64828b83b4dedd7e9f092c29176db81f4";
++
++async fn read_exactly(io: &mut (impl AsyncRead + Unpin), expected: &[u8]) {
++    let mut wire = vec![0; expected.len()];
++    io.read_exact(&mut wire).await.unwrap();
++    assert_eq!(wire, expected);
++}
++
++async fn trojan_header(io: &mut (impl AsyncRead + Unpin), target: &[u8]) {
++    read_exactly(io, KEY).await;
++    read_exactly(io, b"\r\n\x01").await;
++    read_exactly(io, target).await;
++    read_exactly(io, CRLF).await;
++}
++
++async fn h2mux_peer(io: impl AsyncRead + AsyncWrite + Unpin, mut stop: oneshot::Receiver<()>) {
++    let mut h2 = h2::server::handshake(io).await.unwrap();
++    let (req, mut reply) = h2.accept().await.unwrap().unwrap();
++    assert_eq!(req.method(), http::Method::CONNECT);
++    assert_eq!(req.uri().authority().unwrap().as_str(), "localhost");
++    let mut body = req.into_body();
++    let mut sink = reply.send_response(http::Response::new(()), false).unwrap();
++    let peer = async {
++        let expected = b"\0\0\x03\x0cfixture.test\x01\xbbping";
++        let mut sent = Vec::new();
++        while sent.len() < expected.len() {
++            let chunk = body.data().await.unwrap().unwrap();
++            body.flow_control().release_capacity(chunk.len()).unwrap();
++            sent.extend_from_slice(&chunk);
++        }
++        assert_eq!(sent, expected);
++        sink.send_data(Bytes::from_static(b"\0pong"), true).unwrap();
++    };
++    let drive = async {
++        tokio::select! {
++            result = std::future::poll_fn(|cx| h2.poll_closed(cx)) => result.unwrap(),
++            _ = &mut stop => (),
++        }
++    };
++    tokio::join!(peer, drive);
++}
++
++fn tls_acceptor() -> tokio_rustls::TlsAcceptor {
++    let made = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
++    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
++    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
++        rustls::crypto::aws_lc_rs::default_provider(),
++    ))
++    .with_safe_default_protocol_versions()
++    .unwrap()
++    .with_no_client_auth()
++    .with_single_cert(vec![made.cert.der().clone()], key.into())
++    .unwrap();
++    tokio_rustls::TlsAcceptor::from(Arc::new(config))
++}
++
++fn node(port: u16, mux: bool) -> Arc<dyn Outbound> {
++    let mut raw = json!({
++        "name": "fastup-fixture", "type": "trojan", "server": "localhost", "port": port,
++        "password": "fixture-password#FaStUP", "mpw": "fixture-mpw-ü", "skip-cert-verify": true,
++    });
++    if !mux {
++        raw["smux"] = json!({"enabled": false});
++    }
++    let Value::Object(raw) = raw else {
++        unreachable!()
++    };
++    let def = parse_proxy(&raw, &Capabilities::full()).unwrap();
++    crate::build_outbound(
++        &def,
++        &BuildCtx::new(
++            concord_tls::TrustStore::new(b"", Vec::new()),
++            crate::testing::test_tasks(),
++        ),
++    )
++    .unwrap()
++}
++
++async fn verify_wire(mux: bool) {
++    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let outbound = node(listener.local_addr().unwrap().port(), mux);
++    let acceptor = tls_acceptor();
++    let (stop_tx, stop_rx) = oneshot::channel();
++    let peer = tokio::spawn(async move {
++        let (raw, _) = listener.accept().await.unwrap();
++        let mut tls = acceptor.accept(raw).await.unwrap();
++        if mux {
++            trojan_header(&mut tls, b"\x03\x14sp.mux.sing-box.arpa\x01\xbc").await;
++            read_exactly(&mut tls, &[0, 2]).await;
++            h2mux_peer(tls, stop_rx).await;
++        } else {
++            trojan_header(&mut tls, b"\x03\x0cfixture.test\x01\xbb").await;
++            read_exactly(&mut tls, b"ping").await;
++            tls.write_all(b"pong").await.unwrap();
++            tls.flush().await.unwrap();
++        }
++    });
++    let env = test_env();
++    let cx = DialCx::new(&env, Initiator::Direct, None);
++    tokio::time::timeout(Duration::from_secs(5), async {
++        let mut stream = outbound
++            .connect(&cx, &Address::new("fixture.test", 443))
++            .await
++            .unwrap();
++        stream.write_all(b"ping").await.unwrap();
++        read_exactly(&mut stream, b"pong").await;
++        let _ = stop_tx.send(());
++    })
++    .await
++    .unwrap();
++    settled(peer).await;
++}
++
++#[tokio::test]
++async fn fastup_wraps_derived_trojan_in_native_h2mux_by_default() {
++    verify_wire(true).await;
++}
++
++#[tokio::test]
++async fn fastup_explicit_disable_still_uses_derived_trojan_header() {
++    verify_wire(false).await;
++}

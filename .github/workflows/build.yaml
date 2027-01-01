@@ -1,25 +1,19 @@
-name: build
-run-name: ${{ github.ref_type == 'tag' && format('release {0}', github.ref_name) || '' }}
+name: FlClash MG candidate
 
 on:
   push:
     branches:
-      - '**'
-    tags:
-      - 'v*'
-  workflow_dispatch:
+      - 'yf/v098-pre12-cross-platform'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 env:
-  IS_STABLE: ${{ !contains(github.ref, '-') }}
-  # See CI Caches in .agents/commands.md.
-  BRANCH_CACHE: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  BRANCH_CACHE: 'true'
   FLUTTER_VERSION: '3.50.3'
   FLUTTER_OHOS_VERSION: '3.50.0+ohos-0.0.1-pre'
   FLUTTER_OHOS_COMMIT: 9b4e3db89ed77afbfe625e074e78b70e4c6d928e
@@ -38,6 +32,10 @@ jobs:
         with:
           fetch-depth: 0
           submodules: true
+
+      - name: Apply the pinned MG Concord patch
+        shell: bash
+        run: bash tool/apply_mg_core.sh
 
       - name: Test git hooks
         run: make hooks-test
@@ -100,6 +98,10 @@ jobs:
         with:
           submodules: true
 
+      - name: Apply the pinned MG Concord patch
+        shell: bash
+        run: bash tool/apply_mg_core.sh
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -133,6 +135,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - name: Apply the pinned MG Concord patch
+        shell: bash
+        run: bash tool/apply_mg_core.sh
 
       - &fetch-ca
         name: Fetch CA certificates
@@ -202,6 +208,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - name: Apply the pinned MG Concord patch
+        shell: bash
+        run: bash tool/apply_mg_core.sh
 
       - *fetch-ca
 
@@ -280,6 +290,10 @@ jobs:
         with:
           submodules: true
 
+      - name: Apply the pinned MG Concord patch
+        shell: bash
+        run: bash tool/apply_mg_core.sh
+
       - name: Setup Rust cache
         if: matrix.workspaces
         uses: Swatinem/rust-cache@v2
@@ -308,6 +322,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: true
+
+      - name: Apply the pinned MG Concord patch
+        shell: bash
+        run: bash tool/apply_mg_core.sh
 
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@v2
@@ -356,8 +374,8 @@ jobs:
 
   version:
     name: Version
-    # Releases publish where the release links point: the public repository.
-    if: &release github.repository == 'concord-net/FlClash' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    # Candidate artifacts only; this workflow cannot create GitHub releases.
+    if: github.repository == 'oh5uosnvh/flclash-MG' && github.ref == 'refs/heads/yf/v098-pre12-cross-platform'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.tag.outputs.version }}
@@ -372,7 +390,7 @@ jobs:
       - name: Resolve the version from the tag
         id: tag
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: v0.9.8-pre.1+2
         run: |
           if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-pre\.[0-9]+(\+[0-9]+)?)?$ ]]; then
             echo "::error::$TAG is neither vX.Y.Z nor vX.Y.Z-pre.N[+M]"
@@ -388,8 +406,8 @@ jobs:
           echo "$TAG builds $name+$build"
 
   build:
-    if: *release
-    needs: version
+    if: github.repository == 'oh5uosnvh/flclash-MG' && github.ref == 'refs/heads/yf/v098-pre12-cross-platform'
+    needs: [version, rust-core, dart, android]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -440,6 +458,10 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Apply the pinned MG Concord patch
+        shell: bash
+        run: bash tool/apply_mg_core.sh
+
       - name: Apply the tag's version
         shell: bash
         env:
@@ -448,7 +470,7 @@ jobs:
           sed "s/^version: .*/version: $VERSION/" pubspec.yaml > pubspec.yaml.tmp
           mv pubspec.yaml.tmp pubspec.yaml
 
-      - name: Setup Android Signing
+      - name: Setup optional Android candidate signing
         if: startsWith(matrix.platform,'android')
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE }}
@@ -456,6 +478,13 @@ jobs:
           SIGNING_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          if [[ -z "$KEYSTORE_BASE64" ]]; then
+            echo '::notice::No candidate release key; Android uses the .dev identity.'
+            exit 0
+          fi
+          : "${SIGNING_KEY_ALIAS:?missing KEY_ALIAS}"
+          : "${SIGNING_STORE_PASSWORD:?missing STORE_PASSWORD}"
+          : "${SIGNING_KEY_PASSWORD:?missing KEY_PASSWORD}"
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > android/app/keystore.jks
           chmod 600 android/app/keystore.jks
           {
@@ -570,160 +599,12 @@ jobs:
         env:
           ANDROID_NDK_HOME: ${{ steps.build-ndk.outputs.ndk-path }}
         # `dart run` first runs every build hook for this runner, Linux GTK and the Core included; the packager builds them for the target itself.
-        run: dart tool/package.dart ${{ matrix.platform }} ${{ matrix.platform == 'macos' && format('--arch {0}', matrix.arch) || '' }} ${{ env.IS_STABLE == 'true' && '--env stable' || '' }} -v
+        run: dart tool/package.dart ${{ matrix.platform }} ${{ matrix.platform == 'macos' && format('--arch {0}', matrix.arch) || '' }} -v
 
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
           name: artifact-${{ matrix.platform }}${{ matrix.arch && format('-{0}', matrix.arch) }}
           path: ./dist
+          if-no-files-found: error
           overwrite: true
-
-  upload:
-    permissions:
-      contents: write
-    needs: [ version, build, dart, plugins, android, rust, rust-core, windows-helper-test ]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          submodules: true
-
-      - name: Apply the tag's version
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          sed -i "s/^version: .*/version: $VERSION/" pubspec.yaml
-
-      - name: Download
-        uses: actions/download-artifact@v4
-        with:
-          path: ./artifacts/
-          pattern: artifact-*
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: ${{ env.BRANCH_CACHE }}
-
-      - name: Install dependencies
-        run: flutter pub get
-
-      - name: Merge the build manifests
-        env:
-          CARGO_FLCLASH_SKIP_CORE: 1
-          CARGO_FLCLASH_SKIP_BRIDGE: 1
-        run: dart run tool/package.dart merge artifacts/* --out dist
-
-      - name: Generate release notes
-        shell: bash
-        env:
-          IS_STABLE: ${{ env.IS_STABLE }}
-          TAG: ${{ github.ref_name }}
-          CARGO_FLCLASH_SKIP_CORE: 1
-          CARGO_FLCLASH_SKIP_BRIDGE: 1
-        run: |
-          target=()
-          if [[ "$IS_STABLE" == 'true' ]]; then
-            target=(--tag "$TAG")
-          else
-            dart run tool/changelog.dart build --unreleased
-          fi
-          dart run tool/changelog.dart render release "${target[@]}" --out release.md
-
-      - name: Patch release.md
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          version=$(jq -r '.artifacts[0].version' dist/manifest.json)
-          sed -e "s|TAG|$TAG|g" -e "s|VERSION|$version|g" \
-            ./.github/release_template.md >> release.md
-
-      - name: Check every file the release is looked up by
-        env:
-          CARGO_FLCLASH_SKIP_CORE: 1
-          CARGO_FLCLASH_SKIP_BRIDGE: 1
-        run: dart run tool/package.dart check dist
-
-      - name: Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: ./dist/*
-          body_path: './release.md'
-          prerelease: ${{ env.IS_STABLE != 'true' }}
-          make_latest: ${{ env.IS_STABLE == 'true' }}
-
-      - name: Create Homebrew Cask Source Dir
-        if: ${{ env.IS_STABLE == 'true' }}
-        run: |
-          dmg() {
-            jq -er --arg arch "$1" '.artifacts[] | select(.os == "macos" and .arch == $arch)' dist/manifest.json
-          }
-          version=$(dmg arm64 | jq -r .version)
-          arm_sha=$(dmg arm64 | jq -r .sha256)
-          amd_sha=$(dmg amd64 | jq -r .sha256)
-
-          mkdir -p ./brew/Casks
-          sed \
-            -e "s|VERSION|$version|g" \
-            -e "s|ARM_SHA256|$arm_sha|g" \
-            -e "s|AMD_SHA256|$amd_sha|g" \
-            ./.github/homebrew_cask_template.rb > ./brew/Casks/flclash.rb
-
-      - name: Push to Homebrew tap
-        if: ${{ env.IS_STABLE == 'true' }}
-        uses: cpina/github-action-push-to-another-repository@v1.7.2
-        env:
-          SSH_DEPLOY_KEY: ${{ secrets.HOMEBREW_SSH_DEPLOY_KEY }}
-        with:
-          source-directory: ./brew/
-          destination-github-username: chen08209
-          destination-repository-name: homebrew-tap
-          user-name: 'chen08029'
-          user-email: 'chen08209@gmail.com'
-          target-branch: main
-          commit-message: Update Homebrew cask from ${{ github.ref_name }}
-          target-directory: /
-
-      - name: Create Fdroid Source Dir
-        if: ${{ env.IS_STABLE == 'true' }}
-        run: |
-          mkdir -p ./tmp
-          apk=$(jq -er '.artifacts[] | select(.os == "android" and .arch == "arm64") | .name' dist/manifest.json)
-          cp "./dist/$apk" ./tmp/
-
-      - name: Push to fdroid repo
-        if: ${{ env.IS_STABLE == 'true' }}
-        uses: cpina/github-action-push-to-another-repository@v1.7.2
-        env:
-          SSH_DEPLOY_KEY: ${{ secrets.SSH_DEPLOY_KEY }}
-        with:
-          source-directory: ./tmp/
-          destination-github-username: chen08209
-          destination-repository-name: FlClash-fdroid-repo
-          user-name: 'chen08029'
-          user-email: 'chen08209@gmail.com'
-          target-branch: main
-          commit-message: Update from ${{ github.ref_name }}
-          target-directory: /tmp/
-
-      # After the packages, so a failed post holds none of them back.
-      - name: Post to Telegram
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TAG: ${{ github.ref_name }}
-        run: dart tool/publish.dart telegram "$TAG"
-
-      # Runs last, so a failed cleanup holds back no announcement or package.
-      - name: Delete superseded prereleases
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s add > releases.json
-          dart tool/publish.dart prune "$TAG" --releases releases.json
