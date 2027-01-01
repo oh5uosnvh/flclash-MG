@@ -47,7 +47,7 @@ const GUARDED: [&str; 10] = [
 ];
 
 /// In the name of a field that is hidden wherever it is.
-const TELLTALE: [&str; 14] = [
+const TELLTALE: [&str; 15] = [
     "api-key",
     "auth-key",
     "auth-str",
@@ -55,6 +55,7 @@ const TELLTALE: [&str; 14] = [
     "authorization",
     "cookie",
     "credential",
+    "mpw",
     "passphrase",
     "passwd",
     "password",

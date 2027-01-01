@@ -6,7 +6,7 @@ use concord_config::keys::GROUP_T0;
 use concord_config::read_document;
 use serde_json::Value as Json;
 
-use crate::mask::{masked, section, SHOWN};
+use crate::mask::{SHOWN, masked, section};
 
 const PROFILE: &str = include_str!("../../../tests/mcp_profile.yaml");
 const SECRET: &str = "s3cr3t";
@@ -140,6 +140,7 @@ fn what_may_be_shown_are_names_the_core_knows() {
         include_str!("../../../../../concord/crates/config/src/proxy/parse/naive.rs"),
         include_str!("../../../../../concord/crates/config/src/proxy/parse/transport.rs"),
         include_str!("../../../../../concord/crates/config/src/proxy/parse/tls.rs"),
+        include_str!("../../../../../concord/crates/config/src/proxy/parse/trojan.rs"),
         include_str!("../../../../../concord/crates/config/src/proxy/parse/wireguard.rs"),
         include_str!("../../../../../concord/crates/config/src/proxy/parse/trusttunnel.rs"),
         include_str!("../../../../../concord/crates/config/src/listener/parse.rs"),
@@ -150,6 +151,14 @@ fn what_may_be_shown_are_names_the_core_knows() {
     };
     let unknown: Vec<_> = SHOWN.split(' ').filter(|name| !is_known(name)).collect();
     assert_eq!(unknown, [""; 0]);
+}
+
+#[test]
+fn fastup_modifier_is_masked() {
+    let profile =
+        "proxies: [{name: fixture, type: trojan, password: 'fixture#fastup', mpw: s3cr3t}]";
+    let shown = masked(profile).unwrap();
+    assert!(!shown.contains(SECRET));
 }
 
 #[test]
