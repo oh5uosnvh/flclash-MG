@@ -246,41 +246,56 @@ _FigureMetrics _figureMetricsOf(DashboardDensity density) => density.isCompact
     ? (style: AppTextStyle.largeTitle, icon: 34)
     : (style: AppTextStyle.display, icon: 40);
 
-class _GroupsHeader extends StatelessWidget {
+class _GroupsHeader extends ConsumerWidget {
   const _GroupsHeader({required this.groups, this.count = false});
 
   final List<Group> groups;
   final bool count;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final appLocalizations = context.appLocalizations;
     final mobile = !DashboardDensityScope.of(context).isDesktop;
-    return DashboardCardHeader(
-      glyph: AppGlyphs.nodeGroup,
-      title: appLocalizations.proxyGroup,
-      chevron: mobile && groups.isNotEmpty,
-      leading: [
-        if (count && groups.isNotEmpty)
-          Tooltip(
-            message: appLocalizations.groupCount(groups.length),
-            child: DashboardChip(label: '${groups.length}'),
-          ),
-        _TimeoutChip(groups: groups),
-      ],
-      trailing: [
-        if (!mobile)
-          Transform.translate(
-            offset: const Offset(8, 0),
-            child: DashboardIconButton(
-              glyph: AppGlyphs.chevronForward,
-              tooltip: appLocalizations.proxyGroup,
-              onPressed: groups.isEmpty
-                  ? null
-                  : () => showProxiesSheet(context),
-            ),
-          ),
-      ],
+    final openProxies = groups.isEmpty ? null : () => showProxiesSheet(context);
+    void openProfiles() =>
+        ref.read(currentPageLabelProvider.notifier).toProfiles();
+
+    return Semantics(
+      container: true,
+      button: true,
+      hint: appLocalizations.profiles,
+      onTap: openProxies,
+      onLongPress: openProfiles,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        excludeFromSemantics: true,
+        onTap: openProxies,
+        onLongPress: openProfiles,
+        child: DashboardCardHeader(
+          glyph: AppGlyphs.nodeGroup,
+          title: appLocalizations.proxyGroup,
+          chevron: mobile && groups.isNotEmpty,
+          leading: [
+            if (count && groups.isNotEmpty)
+              Tooltip(
+                message: appLocalizations.groupCount(groups.length),
+                child: DashboardChip(label: '${groups.length}'),
+              ),
+            _TimeoutChip(groups: groups),
+          ],
+          trailing: [
+            if (!mobile)
+              Transform.translate(
+                offset: const Offset(8, 0),
+                child: DashboardIconButton(
+                  glyph: AppGlyphs.chevronForward,
+                  tooltip: appLocalizations.proxyGroup,
+                  onPressed: openProxies,
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

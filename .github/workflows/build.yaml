@@ -3,7 +3,8 @@ name: FlClash MG candidate
 on:
   push:
     branches:
-      - 'yf/v098-pre12-cross-platform'
+      - 'integration/v098-pre12-mg-bitboo'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -378,7 +379,7 @@ jobs:
   version:
     name: Version
     # Candidate artifacts only; this workflow cannot create GitHub releases.
-    if: github.repository == 'oh5uosnvh/flclash-MG' && github.ref == 'refs/heads/yf/v098-pre12-cross-platform'
+    if: github.repository == 'oh5uosnvh/flclash-MG' && github.ref == 'refs/heads/integration/v098-pre12-mg-bitboo'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.tag.outputs.version }}
@@ -409,8 +410,8 @@ jobs:
           echo "$TAG builds $name+$build"
 
   build:
-    if: github.repository == 'oh5uosnvh/flclash-MG' && github.ref == 'refs/heads/yf/v098-pre12-cross-platform'
-    needs: [version, rust-core, dart, android]
+    if: github.repository == 'oh5uosnvh/flclash-MG' && github.ref == 'refs/heads/integration/v098-pre12-mg-bitboo'
+    needs: [version, rust-core, dart, android, desktop, plugins, rust, windows-helper-test]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -604,8 +605,9 @@ jobs:
       - name: Setup
         env:
           ANDROID_NDK_HOME: ${{ steps.build-ndk.outputs.ndk-path }}
+          MG_BASE_TAG: v0.9.8-pre.1+2
         # `dart run` first runs every build hook for this runner, Linux GTK and the Core included; the packager builds them for the target itself.
-        run: dart tool/package.dart ${{ matrix.platform }} ${{ matrix.platform == 'macos' && format('--arch {0}', matrix.arch) || '' }} -v
+        run: dart tool/package.dart ${{ matrix.platform }} ${{ matrix.platform == 'macos' && format('--arch {0}', matrix.arch) || '' }} --tag "$MG_BASE_TAG" -v
 
       - name: Upload
         uses: actions/upload-artifact@v4

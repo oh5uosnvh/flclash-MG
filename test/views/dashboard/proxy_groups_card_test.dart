@@ -10,6 +10,7 @@ import 'package:fl_clash/views/dashboard/widgets/card.dart';
 import 'package:fl_clash/views/dashboard/widgets/proxy_groups.dart';
 import 'package:fl_clash/views/proxies/proxies.dart';
 import 'package:fl_clash/widgets/widgets.dart';
+import 'package:flutter/semantics.dart' show SemanticsAction;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -159,13 +160,23 @@ void main() {
     });
   }
 
-  testWidgets('without groups both cards say why', (tester) async {
+  testWidgets('without groups the title only opens Profiles', (tester) async {
+    addTearDown(tester.ensureSemantics().dispose);
     listNone();
     await pumpCard(tester);
     expect(find.text('No Proxy group yet'), findsOneWidget);
-
     await pumpCard(tester, density: DashboardDensity.mobile);
     expect(find.text('No Proxy group yet'), findsOneWidget);
+    final title = find.text('Proxy group');
+    final actions = tester.getSemantics(title).getSemanticsData();
+    expect(actions.hasAction(SemanticsAction.tap), isFalse);
+    expect(actions.hasAction(SemanticsAction.longPress), isTrue);
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    expect(find.byType(ProxiesView), findsNothing);
+    expect(container.read(currentPageLabelProvider), PageLabel.dashboard);
+    await tester.longPress(title);
+    expect(container.read(currentPageLabelProvider), PageLabel.profiles);
     expect(tester.takeException(), isNull);
   });
 
@@ -463,8 +474,7 @@ void main() {
     container.listen(query, (_, _) {});
     container.read(query.notifier).value = 'HK';
     await pumpCard(tester);
-
-    await tester.tap(name('Auto').first);
+    await tester.tap(find.text('Proxy group'));
     await tester.pumpAndSettle();
     expect(inSheet(name('SG-01')), findsOneWidget);
 
