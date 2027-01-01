@@ -67,10 +67,10 @@ index 8ea3e64..2ff50fc 100644
      if port == 0 && ports.is_empty() {
 diff --git a/crates/config/src/proxy/parse/trojan.rs b/crates/config/src/proxy/parse/trojan.rs
 new file mode 100644
-index 0000000..f822656
+index 0000000..463e5a5
 --- /dev/null
 +++ b/crates/config/src/proxy/parse/trojan.rs
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,73 @@
 +use super::*;
 +
 +pub(super) fn parse_trojan(f: &mut Fields<'_>, smux: &mut Option<SmuxOpts>) -> R<TrojanOpts> {
@@ -78,10 +78,8 @@ index 0000000..f822656
 +    let password = f.req_string("password")?;
 +    let fastup = f.raw("password").and_then(Value::as_str).and_then(|text| {
 +        let split = text.len().checked_sub("#fastup".len())?;
-+        let marker = text.get(split..)?;
-+        marker
-+            .eq_ignore_ascii_case("#fastup")
-+            .then(|| &text[..split])
++        let (bare, marker) = text.split_at_checked(split)?;
++        marker.eq_ignore_ascii_case("#fastup").then_some(bare)
 +    });
 +    let enabled = fastup.is_some();
 +    let password = fastup.map_or(password, str::to_owned);
@@ -191,10 +189,10 @@ index 2b7ae0e..e4e7253 100644
  
 diff --git a/crates/config/tests/fastup.rs b/crates/config/tests/fastup.rs
 new file mode 100644
-index 0000000..2abec84
+index 0000000..43f1c47
 --- /dev/null
 +++ b/crates/config/tests/fastup.rs
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,114 @@
 +use concord_config::proxy::{ProxyDef, ProxyKind};
 +use concord_config::{Capabilities, parse_proxy};
 +use serde_json::{Value, json};
@@ -277,6 +275,19 @@ index 0000000..2abec84
 +        };
 +        assert_eq!(trojan.mpw, expected);
 +        assert_eq!(trojan.password, "fixture-password");
++    }
++}
++
++#[test]
++fn fastup_marker_respects_utf8_boundaries() {
++    for (raw, expected, enabled) in [("甲abcde", "甲abcde", false), ("口令#FaStUP", "口令", true)]
++    {
++        let node = def(json!({"password": raw}));
++        assert_eq!(node.smux.is_some(), enabled);
++        let ProxyKind::Trojan(trojan) = node.kind else {
++            panic!("expected Trojan");
++        };
++        assert_eq!(trojan.password, expected);
 +    }
 +}
 +
