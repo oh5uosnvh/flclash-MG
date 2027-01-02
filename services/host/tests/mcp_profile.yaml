@@ -70,6 +70,10 @@ proxies:
   - {name: naive, type: naive, server: a.example, port: 443, username: s3cr3t-83, password: s3cr3t-84}
   - {name: easytier, type: easytier, network-name: s3cr3t-85, network-secret: s3cr3t-86, peers: ["tcp://a.example:1/s3cr3t-87"]}
   - {name: trusttunnel, type: trusttunnel, server: a.example, port: 443, username: s3cr3t-88, password: s3cr3t-89}
+  - {name: ninja, type: ninja, server: a.example, port: 443, method: aes-128-gcm, password: s3cr3t-ninja, node_password: s3cr3t-node}
+  - {name: x365, type: x365, server: a.example, port: 443, uuid: s3cr3t-x365}
+  - {name: xhttp, type: xhttp, server: a.example, port: 443, cipher: aes-128-ctr, password: s3cr3t-xhttp, sess: s3cr3t-session}
+  - {name: oppa, type: oppa, server: a.example, port: 443, username: s3cr3t-oppa-user, password: s3cr3t-oppa, auth: s3cr3t-oppa-auth}
   - {name: tailscale, type: tailscale, hostname: phone, auth-key: s3cr3t-90, control-url: "https://c.example/s3cr3t-91", state-dir: s3cr3t-92}
   - {name: zerotier, type: zerotier, identity: s3cr3t-93}
   - {name: sudoku, type: sudoku, server: a.example, port: 443, key: s3cr3t-94}

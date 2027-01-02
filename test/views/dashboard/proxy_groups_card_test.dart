@@ -167,15 +167,9 @@ void main() {
     await pumpCard(tester, density: DashboardDensity.mobile);
     expect(find.text('No Proxy group yet'), findsOneWidget);
     final title = find.text('Proxy group');
-    final semantics = tester.ensureSemantics();
-    try {
-      await tester.pump();
-      final actions = tester.getSemantics(title).getSemanticsData();
-      expect(actions.hasAction(SemanticsAction.tap), isFalse);
-      expect(actions.hasAction(SemanticsAction.longPress), isTrue);
-    } finally {
-      semantics.dispose();
-    }
+    final actions = tester.getSemantics(title).getSemanticsData();
+    expect(actions.hasAction(SemanticsAction.tap), isFalse);
+    expect(actions.hasAction(SemanticsAction.longPress), isTrue);
     await tester.tap(title);
     await tester.pumpAndSettle();
     expect(find.byType(ProxiesView), findsNothing);

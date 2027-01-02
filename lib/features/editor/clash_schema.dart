@@ -361,7 +361,13 @@ const _ipStack = YamlSchema.map({
 
 const _proxyCommon = {
   'name': _str,
-  'type': YamlSchema.concordValues('proxy-types', customProxyTypes),
+  'type': YamlSchema.concordValues('proxy-types', [
+    ...customProxyTypes,
+    'ninja',
+    'x365',
+    'xhttp',
+    'oppa',
+  ]),
 };
 
 const _server = {'server': _str, 'port': _str};

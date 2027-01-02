@@ -57,17 +57,15 @@ ExternalProvider _provider(
   DateTime? updateAt,
   SubscriptionInfo? subscriptionInfo,
   String? path,
-}) {
-  return ExternalProvider(
-    name: name,
-    type: type,
-    count: count,
-    vehicleType: vehicleType,
-    updateAt: updateAt ?? DateTime.utc(2026, 1, 1),
-    subscriptionInfo: subscriptionInfo,
-    path: path,
-  );
-}
+}) => ExternalProvider(
+  name: name,
+  type: type,
+  count: count,
+  vehicleType: vehicleType,
+  updateAt: updateAt ?? DateTime.utc(2026, 1, 1),
+  subscriptionInfo: subscriptionInfo,
+  path: path,
+);
 
 ExternalProvider _info(String name, {String path = ''}) {
   return providerOf({
@@ -85,7 +83,6 @@ void main() {
 
   late CoreMocks mocks;
   late Directory home;
-
   setUpAll(() async {
     await initEditorNative();
     mocks = coreMocks();
