@@ -6175,6 +6175,79 @@ index 5f5166b1..dd975e87 100644
          let (writer, pending) = lease.stream(&req, scope).await?;
          Ok(Box::new(XhttpConn::new(
              writer,
+diff --git a/docs/config.yaml b/docs/config.yaml
+index c916e31e..b99798b2 100644
+--- a/docs/config.yaml
++++ b/docs/config.yaml
+@@ -1035,6 +1035,11 @@ proxies:
+       method: aes-128-gcm           # or aes-256-gcm, chacha20-ietf-poly1305
+       password: ""
+ 
++  # `mpw` is used only when the password ends in `#fastup`.
++  #- name: trojan
++  #  password: "example-password#fastup"
++  #  mpw: "example-modifier"
++
+   # --- AnyTLS: also the TLS keys ---
+ 
+   - name: anytls
+@@ -1645,6 +1650,56 @@ proxies:
+     #local-private-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+     #local-public-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+ 
++  # --- MG proxy examples (placeholder endpoints and credentials) ---
++
++  - name: ninja
++    type: ninja
++    server: ninja.example.invalid
++    port: 443
++    password: example-password
++    node-password: example-node-password
++    method: aes-128-gcm
++    pass: true
++    pass-opts:
++      password: example-pass-password
++      method: ""
++      padding-mode: min
++      padding-min: 0
++      padding-random-max: 128
++
++  - name: oppa
++    type: oppa
++    server: oppa.example.invalid
++    port: 443
++    password: example-password
++    sni: oppa.example.invalid
++    pin-sha256: ""
++    preconnect: null
++
++  - name: x365
++    type: x365
++    server: x365.example.invalid
++    port: 443
++    uuid: "00000000-0000-4000-8000-000000000001"
++
++  - name: blackstone
++    type: xhttp
++    server: blackstone.example.invalid
++    port: 443
++    gateway-server: ""
++    gateway-port: 0
++    gateway: ""
++    cipher: aes-128-ctr
++    password: example-password
++    sess: ""
++    fake-net-tcp: ""
++    fake-net:
++      tcp: example-session
++    auth: example-auth
++    udp-over-tcp: false
++    udp-over-tcp-version: 2
++    padding-len: null
++
+   # --- Nodes without a server ---
+ 
+   # Connect directly, for a direct route with its own interface or IP version.
 diff --git a/schema/config-schema.json b/schema/config-schema.json
 index 5df614b6..a847a164 100644
 --- a/schema/config-schema.json
