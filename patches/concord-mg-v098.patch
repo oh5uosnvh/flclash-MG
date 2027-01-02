@@ -1,5 +1,5 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 6fac0e7e14a9fdde9762853959dd555cdbbc824d..73ae54c258692daeee06d63fc45ff159541c604f 100644
+index 6fac0e7e..73ae54c2 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -1579,6 +1579,7 @@ dependencies = [
@@ -27,7 +27,7 @@ index 6fac0e7e14a9fdde9762853959dd555cdbbc824d..73ae54c258692daeee06d63fc45ff159
   "shake",
   "tempfile",
 diff --git a/crates/common/src/outbound_kind.rs b/crates/common/src/outbound_kind.rs
-index f877ed1e237367729848325722edd47098b0e19a..14df4498d6954035d855d0ed14b88b82100d468d 100644
+index f877ed1e..14df4498 100644
 --- a/crates/common/src/outbound_kind.rs
 +++ b/crates/common/src/outbound_kind.rs
 @@ -28,6 +28,10 @@ pub enum OutboundKind {
@@ -64,7 +64,7 @@ index f877ed1e237367729848325722edd47098b0e19a..14df4498d6954035d855d0ed14b88b82
              | OutboundKind::Hysteria
              | OutboundKind::Hysteria2
 diff --git a/crates/config/src/proxy/kind.rs b/crates/config/src/proxy/kind.rs
-index 1518fa52c12d461ea5b65c9b90740cbcdf019edb..232b433c47c794e265b74e0b310cfdf945c168a4 100644
+index 1518fa52..232b433c 100644
 --- a/crates/config/src/proxy/kind.rs
 +++ b/crates/config/src/proxy/kind.rs
 @@ -1,7 +1,7 @@
@@ -122,7 +122,7 @@ index 1518fa52c12d461ea5b65c9b90740cbcdf019edb..232b433c47c794e265b74e0b310cfdf9
          "hysteria" => OutboundKind::Hysteria,
          "hysteria2" => OutboundKind::Hysteria2,
 diff --git a/crates/config/src/proxy/mod.rs b/crates/config/src/proxy/mod.rs
-index e8976eefefb72ee4bf32df36227a3425ce9ad4a1..a5a43aeee3ab41c53bc5e10f42304684754c0cb3 100644
+index e8976eef..a5a43aee 100644
 --- a/crates/config/src/proxy/mod.rs
 +++ b/crates/config/src/proxy/mod.rs
 @@ -1,5 +1,6 @@
@@ -149,7 +149,7 @@ index e8976eefefb72ee4bf32df36227a3425ce9ad4a1..a5a43aeee3ab41c53bc5e10f42304684
  pub(crate) use warn::{miswritten, proxy_notes};
 diff --git a/crates/config/src/proxy/ninja.rs b/crates/config/src/proxy/ninja.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..fd288c441699c3592ddfcba2f41283756cac465d
+index 00000000..fd288c44
 --- /dev/null
 +++ b/crates/config/src/proxy/ninja.rs
 @@ -0,0 +1,67 @@
@@ -221,7 +221,7 @@ index 0000000000000000000000000000000000000000..fd288c441699c3592ddfcba2f4128375
 +    }
 +}
 diff --git a/crates/config/src/proxy/parse.rs b/crates/config/src/proxy/parse.rs
-index 8ea3e64f81d7dd867071509aff968d9d41226df1..2ecb9a4d940a5afff19027a04829e26cc123fe42 100644
+index 8ea3e64f..2ecb9a4d 100644
 --- a/crates/config/src/proxy/parse.rs
 +++ b/crates/config/src/proxy/parse.rs
 @@ -10,8 +10,11 @@ use self::tls::{
@@ -485,7 +485,7 @@ index 8ea3e64f81d7dd867071509aff968d9d41226df1..2ecb9a4d940a5afff19027a04829e26c
      let tls = plain_tls(f)?;
 diff --git a/crates/config/src/proxy/parse/mg_legacy.rs b/crates/config/src/proxy/parse/mg_legacy.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b7c33cd9c68350c7bcd211321c08b43153279448
+index 00000000..b7c33cd9
 --- /dev/null
 +++ b/crates/config/src/proxy/parse/mg_legacy.rs
 @@ -0,0 +1,151 @@
@@ -642,7 +642,7 @@ index 0000000000000000000000000000000000000000..b7c33cd9c68350c7bcd211321c08b431
 +}
 diff --git a/crates/config/src/proxy/parse/ninja.rs b/crates/config/src/proxy/parse/ninja.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..fb868686bca137a9228e96de715baa68a15b36ad
+index 00000000..fb868686
 --- /dev/null
 +++ b/crates/config/src/proxy/parse/ninja.rs
 @@ -0,0 +1,136 @@
@@ -784,7 +784,7 @@ index 0000000000000000000000000000000000000000..fb868686bca137a9228e96de715baa68
 +}
 diff --git a/crates/config/src/proxy/parse/trojan.rs b/crates/config/src/proxy/parse/trojan.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..463e5a5af6634ce842e3577be263e2c80ffc04cb
+index 00000000..463e5a5a
 --- /dev/null
 +++ b/crates/config/src/proxy/parse/trojan.rs
 @@ -0,0 +1,73 @@
@@ -862,7 +862,7 @@ index 0000000000000000000000000000000000000000..463e5a5af6634ce842e3577be263e2c8
 +    }
 +}
 diff --git a/crates/config/src/proxy/types.rs b/crates/config/src/proxy/types.rs
-index 7c1232c0ba0cbc7a6fa1523c6ddc11787af4c15e..b6c46b0eeff4cc61462731cd84beacdd7e29100a 100644
+index 7c1232c0..b6c46b0e 100644
 --- a/crates/config/src/proxy/types.rs
 +++ b/crates/config/src/proxy/types.rs
 @@ -317,8 +317,35 @@ pub struct VmessOpts {
@@ -967,7 +967,7 @@ index 7c1232c0ba0cbc7a6fa1523c6ddc11787af4c15e..b6c46b0eeff4cc61462731cd84beacdd
              | ProxyKind::Hysteria2(_)
              | ProxyKind::Tuic(_)
 diff --git a/crates/config/src/proxy/warn.rs b/crates/config/src/proxy/warn.rs
-index 48a4e6eb9ba7d356ca49ba6e4f4dde04eac85551..3322cb21459ddb3906ca177b34625454c258dfe9 100644
+index 48a4e6eb..3322cb21 100644
 --- a/crates/config/src/proxy/warn.rs
 +++ b/crates/config/src/proxy/warn.rs
 @@ -57,6 +57,9 @@ impl<'a> Noted<'a> {
@@ -989,7 +989,7 @@ index 48a4e6eb9ba7d356ca49ba6e4f4dde04eac85551..3322cb21459ddb3906ca177b34625454
              | ProxyKind::Ssh(_)
              | ProxyKind::ShadowQuic(_)
 diff --git a/crates/config/src/share_link/encode.rs b/crates/config/src/share_link/encode.rs
-index 6cd2809721a4b8bc9409dbcddddbb5326e9e1039..ec29f7bfae4af7090722a51bfd89121540c17cb8 100644
+index 6cd28097..ec29f7bf 100644
 --- a/crates/config/src/share_link/encode.rs
 +++ b/crates/config/src/share_link/encode.rs
 @@ -423,6 +423,14 @@ fn trojan(f: &Fields<'_>) -> String {
@@ -1016,7 +1016,7 @@ index 6cd2809721a4b8bc9409dbcddddbb5326e9e1039..ec29f7bfae4af7090722a51bfd891215
          set(&mut query, "insecure", "1");
      }
 diff --git a/crates/config/src/share_link/plain_url.rs b/crates/config/src/share_link/plain_url.rs
-index 100a9e5d8840b70254fc543babd0582bf18191af..e487c7ea8a4cb82730d79f1ec3d6af891904e885 100644
+index 100a9e5d..e487c7ea 100644
 --- a/crates/config/src/share_link/plain_url.rs
 +++ b/crates/config/src/share_link/plain_url.rs
 @@ -33,6 +33,7 @@ pub(super) fn anytls(line: &str, names: &mut HashMap<String, u32>, out: &mut Vec
@@ -1028,7 +1028,7 @@ index 100a9e5d8840b70254fc543babd0582bf18191af..e487c7ea8a4cb82730d79f1ec3d6af89
          "skip-cert-verify": link.get("insecure") == "1",
          "udp": true,
 diff --git a/crates/config/src/share_link/tests.rs b/crates/config/src/share_link/tests.rs
-index e5231b8207ec544a9f62a2f426f54388a2dd6318..730020b2b4df62f81127bb9cd79893bf80ba32b6 100644
+index e5231b82..730020b2 100644
 --- a/crates/config/src/share_link/tests.rs
 +++ b/crates/config/src/share_link/tests.rs
 @@ -283,13 +283,18 @@ fn proxy_links_read_back() {
@@ -1054,7 +1054,7 @@ index e5231b8207ec544a9f62a2f426f54388a2dd6318..730020b2b4df62f81127bb9cd79893bf
          ],
      );
 diff --git a/crates/config/src/share_link/v2ray.rs b/crates/config/src/share_link/v2ray.rs
-index 2b7ae0e19a2c2bf06b006a38fa271d5e438e5812..a743f748712674c05c3ecb38b51ad2cd195018bc 100644
+index 2b7ae0e1..a743f748 100644
 --- a/crates/config/src/share_link/v2ray.rs
 +++ b/crates/config/src/share_link/v2ray.rs
 @@ -102,6 +102,7 @@ pub(super) fn decode_trojan(
@@ -1099,7 +1099,7 @@ index 2b7ae0e19a2c2bf06b006a38fa271d5e438e5812..a743f748712674c05c3ecb38b51ad2cd
  
 diff --git a/crates/config/tests/bitboo.rs b/crates/config/tests/bitboo.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..65efc82d3086729fa809ee17ba6c1111199c3f11
+index 00000000..65efc82d
 --- /dev/null
 +++ b/crates/config/tests/bitboo.rs
 @@ -0,0 +1,60 @@
@@ -1165,7 +1165,7 @@ index 0000000000000000000000000000000000000000..65efc82d3086729fa809ee17ba6c1111
 +}
 diff --git a/crates/config/tests/fastup.rs b/crates/config/tests/fastup.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..43f1c47a17be7cfeaa2e7b79b7b6a3d6161bf293
+index 00000000..43f1c47a
 --- /dev/null
 +++ b/crates/config/tests/fastup.rs
 @@ -0,0 +1,114 @@
@@ -1285,10 +1285,10 @@ index 0000000000000000000000000000000000000000..43f1c47a17be7cfeaa2e7b79b7b6a3d6
 +}
 diff --git a/crates/config/tests/ninja.rs b/crates/config/tests/ninja.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..1e8c8cd66910dc4db1e3340d45470cc6b7121a78
+index 00000000..994bbf61
 --- /dev/null
 +++ b/crates/config/tests/ninja.rs
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,124 @@
 +use concord_config::proxy::{NinjaMethod, NinjaPaddingMode, ProxyKind};
 +use concord_config::{Capabilities, LoadOptions, ProxyDef, load_str, parse_proxy};
 +use serde_json::json;
@@ -1326,8 +1326,7 @@ index 0000000000000000000000000000000000000000..1e8c8cd66910dc4db1e3340d45470cc6
 +}
 +
 +fn from_map(value: serde_json::Value) -> ProxyDef {
-+    let def = parse_proxy(value.as_object().unwrap(), &Capabilities::full()).unwrap();
-+    def
++    parse_proxy(value.as_object().unwrap(), &Capabilities::full()).unwrap()
 +}
 +
 +#[test]
@@ -1416,7 +1415,7 @@ index 0000000000000000000000000000000000000000..1e8c8cd66910dc4db1e3340d45470cc6
 +}
 diff --git a/crates/config/tests/x365_legacy.rs b/crates/config/tests/x365_legacy.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..0b9a9e6f9be80603c6d23aeece7c858085fd5ac4
+index 00000000..0b9a9e6f
 --- /dev/null
 +++ b/crates/config/tests/x365_legacy.rs
 @@ -0,0 +1,33 @@
@@ -1454,7 +1453,7 @@ index 0000000000000000000000000000000000000000..0b9a9e6f9be80603c6d23aeece7c8580
 +    );
 +}
 diff --git a/crates/proxy/Cargo.toml b/crates/proxy/Cargo.toml
-index fe5ef2e04d0e83bdf1a8d2ba81ee45701f27cfe4..908f44ceabec4ee16656151e20a187506513e6d8 100644
+index fe5ef2e0..908f44ce 100644
 --- a/crates/proxy/Cargo.toml
 +++ b/crates/proxy/Cargo.toml
 @@ -54,9 +54,12 @@ sha2 = { workspace = true }
@@ -1471,7 +1470,7 @@ index fe5ef2e04d0e83bdf1a8d2ba81ee45701f27cfe4..908f44ceabec4ee16656151e20a18750
  chacha20 = { workspace = true }
  ml-kem = { workspace = true, optional = true }
 diff --git a/crates/proxy/src/anytls/mod.rs b/crates/proxy/src/anytls/mod.rs
-index 96aae3c7da008782e4f026dd4324a6b01641f451..b0d62910cea87ad99241aab81a6772d4ea6656ec 100644
+index 96aae3c7..b0d62910 100644
 --- a/crates/proxy/src/anytls/mod.rs
 +++ b/crates/proxy/src/anytls/mod.rs
 @@ -180,6 +180,20 @@ fn interval(seconds: u32) -> Duration {
@@ -1523,7 +1522,7 @@ index 96aae3c7da008782e4f026dd4324a6b01641f451..b0d62910cea87ad99241aab81a6772d4
              opts.disable_reuse,
              opts.min_idle_session as usize,
 diff --git a/crates/proxy/src/anytls/tests.rs b/crates/proxy/src/anytls/tests.rs
-index 2b6c88ff51b32f87ccfee423336ace7e7806f786..19badb90632cbe70b2d02a121f7f01ab8312522d 100644
+index 2b6c88ff..19badb90 100644
 --- a/crates/proxy/src/anytls/tests.rs
 +++ b/crates/proxy/src/anytls/tests.rs
 @@ -13,7 +13,7 @@ use concord_config::proxy::ProxyKind;
@@ -1700,10 +1699,10 @@ index 2b6c88ff51b32f87ccfee423336ace7e7806f786..19badb90632cbe70b2d02a121f7f01ab
 +}
 diff --git a/crates/proxy/src/blackstone.rs b/crates/proxy/src/blackstone.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..86c630227f9a7427bf3806621a5afe0d6785d871
+index 00000000..22570b64
 --- /dev/null
 +++ b/crates/proxy/src/blackstone.rs
-@@ -0,0 +1,363 @@
+@@ -0,0 +1,384 @@
 +use std::io;
 +use std::pin::Pin;
 +use std::sync::Arc;
@@ -1850,7 +1849,11 @@ index 0000000000000000000000000000000000000000..86c630227f9a7427bf3806621a5afe0d
 +        self.tx.extend_from_slice(data);
 +        let mut encrypt = self.keys.cipher(&iv);
 +        encrypt
-+            .try_apply_keystream(&mut self.tx[clear_at..])
++            .try_apply_keystream(
++                self.tx
++                    .get_mut(clear_at..)
++                    .ok_or_else(|| invalid_data("xhttp cleartext offset out of bounds"))?,
++            )
 +            .map_err(|_| invalid_data("xhttp: CTR stream exhausted"))?;
 +        self.encrypt = Some(encrypt);
 +        Ok(())
@@ -1861,7 +1864,14 @@ index 0000000000000000000000000000000000000000..86c630227f9a7427bf3806621a5afe0d
 +            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
 +        }
 +        while self.sent < self.tx.len() {
-+            match ready!(Pin::new(&mut self.inner).poll_write(cx, &self.tx[self.sent..])) {
++            match ready!(
++                Pin::new(&mut self.inner).poll_write(
++                    cx,
++                    self.tx
++                        .get(self.sent..)
++                        .ok_or_else(|| invalid_data("xhttp write offset out of bounds"))?
++                )
++            ) {
 +                Ok(0) => {
 +                    self.write_failed = true;
 +                    return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
@@ -1882,7 +1892,10 @@ index 0000000000000000000000000000000000000000..86c630227f9a7427bf3806621a5afe0d
 +        if self.marker_at.is_none() && self.rx.len() >= IV {
 +            let last = (self.rx.len() - IV).min(MAX_PREFIX);
 +            if self.scan_from <= last {
-+                self.marker_at = self.rx[self.scan_from..last + IV]
++                self.marker_at = self
++                    .rx
++                    .get(self.scan_from..last + IV)
++                    .ok_or_else(|| invalid_data("xhttp marker bounds"))?
 +                    .windows(IV)
 +                    .position(|w| w == self.keys.marker)
 +                    .map(|offset| self.scan_from + offset);
@@ -1962,7 +1975,11 @@ index 0000000000000000000000000000000000000000..86c630227f9a7427bf3806621a5afe0d
 +        let start = dst.filled().len();
 +        ready!(Pin::new(&mut this.inner).poll_read(cx, dst))?;
 +        if decrypt
-+            .try_apply_keystream(&mut dst.filled_mut()[start..])
++            .try_apply_keystream(
++                dst.filled_mut()
++                    .get_mut(start..)
++                    .ok_or_else(|| invalid_data("xhttp read offset out of bounds"))?,
++            )
 +            .is_err()
 +        {
 +            dst.set_filled(start);
@@ -1985,7 +2002,10 @@ index 0000000000000000000000000000000000000000..86c630227f9a7427bf3806621a5afe0d
 +            return Poll::Ready(Ok(0));
 +        }
 +        let n = data.len().min(MAX_WRITE);
-+        if let Err(err) = this.stage(&data[..n]) {
++        if let Err(err) = this.stage(
++            data.get(..n)
++                .ok_or_else(|| invalid_data("xhttp input bounds"))?,
++        ) {
 +            this.write_failed = true;
 +            return Poll::Ready(Err(err));
 +        }
@@ -2069,7 +2089,7 @@ index 0000000000000000000000000000000000000000..86c630227f9a7427bf3806621a5afe0d
 +mod tests;
 diff --git a/crates/proxy/src/blackstone/tests.rs b/crates/proxy/src/blackstone/tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..a3a319b5b9c79aea555bdea5a1db75d6092215bc
+index 00000000..a3a319b5
 --- /dev/null
 +++ b/crates/proxy/src/blackstone/tests.rs
 @@ -0,0 +1,110 @@
@@ -2184,7 +2204,7 @@ index 0000000000000000000000000000000000000000..a3a319b5b9c79aea555bdea5a1db75d6
 +    .unwrap();
 +}
 diff --git a/crates/proxy/src/build.rs b/crates/proxy/src/build.rs
-index 4d1bdf846ec2182d113551aeebc4efee3660932f..a07891054e574b8564f81f3fb7c956907536cb1f 100644
+index 4d1bdf84..a0789105 100644
 --- a/crates/proxy/src/build.rs
 +++ b/crates/proxy/src/build.rs
 @@ -28,7 +28,10 @@ pub(crate) fn build_usable(
@@ -2212,7 +2232,7 @@ index 4d1bdf846ec2182d113551aeebc4efee3660932f..a07891054e574b8564f81f3fb7c95690
          ProxyKind::Hysteria2(opts) => crate::hysteria2::build(def, opts, ctx),
          ProxyKind::Tuic(opts) => crate::tuic::build(def, opts, ctx),
 diff --git a/crates/proxy/src/capabilities.rs b/crates/proxy/src/capabilities.rs
-index 4795454e17d5a82b642204f207b474998a2ea494..ccb85b56ac928a6d3cc96520fccb2daf4fd2537e 100644
+index 4795454e..ccb85b56 100644
 --- a/crates/proxy/src/capabilities.rs
 +++ b/crates/proxy/src/capabilities.rs
 @@ -14,8 +14,10 @@ fn minimal(kind: &str) -> Value {
@@ -2229,7 +2249,7 @@ index 4795454e17d5a82b642204f207b474998a2ea494..ccb85b56ac928a6d3cc96520fccb2daf
          "hysteria2" => json!({"password": "p"}),
          "tuic" => json!({"uuid": "b831381d-6324-4d53-ad4f-8cda48b30811", "password": "p"}),
 diff --git a/crates/proxy/src/lib.rs b/crates/proxy/src/lib.rs
-index 68ff7a6167eade7c4a75662186c42f60ac657105..4562bd51a24339ee305f365a4c3c78323313d675 100644
+index 68ff7a61..4562bd51 100644
 --- a/crates/proxy/src/lib.rs
 +++ b/crates/proxy/src/lib.rs
 @@ -2,6 +2,7 @@
@@ -2260,7 +2280,7 @@ index 68ff7a6167eade7c4a75662186c42f60ac657105..4562bd51a24339ee305f365a4c3c7832
  #[cfg(test)]
  mod testing;
 diff --git a/crates/proxy/src/link.rs b/crates/proxy/src/link.rs
-index 90da9863e4fd20d72f8f88d39482464a00ef67af..6b41b423a39163f66f6e83975de2cce4a4b65626 100644
+index 90da9863..6b41b423 100644
 --- a/crates/proxy/src/link.rs
 +++ b/crates/proxy/src/link.rs
 @@ -354,7 +354,7 @@ pub(crate) fn build_link(spec: LinkSpec<'_>, ctx: &BuildCtx) -> Result<Link, Bui
@@ -2319,7 +2339,7 @@ index 90da9863e4fd20d72f8f88d39482464a00ef67af..6b41b423a39163f66f6e83975de2cce4
  
 diff --git a/crates/proxy/src/ninja/core.rs b/crates/proxy/src/ninja/core.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..16963d7646715526a2f782623dafb50c9252045e
+index 00000000..16963d76
 --- /dev/null
 +++ b/crates/proxy/src/ninja/core.rs
 @@ -0,0 +1,206 @@
@@ -2531,7 +2551,7 @@ index 0000000000000000000000000000000000000000..16963d7646715526a2f782623dafb50c
 +}
 diff --git a/crates/proxy/src/ninja/crypto.rs b/crates/proxy/src/ninja/crypto.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..9194e71e2d234ff1c9dc5d08d57e9073d3f6d73a
+index 00000000..9194e71e
 --- /dev/null
 +++ b/crates/proxy/src/ninja/crypto.rs
 @@ -0,0 +1,227 @@
@@ -2764,7 +2784,7 @@ index 0000000000000000000000000000000000000000..9194e71e2d234ff1c9dc5d08d57e9073
 +}
 diff --git a/crates/proxy/src/ninja/mod.rs b/crates/proxy/src/ninja/mod.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..4439df0ffdeebdfc52f01900589f38ac3f47cb34
+index 00000000..4439df0f
 --- /dev/null
 +++ b/crates/proxy/src/ninja/mod.rs
 @@ -0,0 +1,162 @@
@@ -2932,7 +2952,7 @@ index 0000000000000000000000000000000000000000..4439df0ffdeebdfc52f01900589f38ac
 +mod tests;
 diff --git a/crates/proxy/src/ninja/pass.rs b/crates/proxy/src/ninja/pass.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..48f16582c5adcdbc064b53f385287f29ae7023a8
+index 00000000..48f16582
 --- /dev/null
 +++ b/crates/proxy/src/ninja/pass.rs
 @@ -0,0 +1,165 @@
@@ -3103,7 +3123,7 @@ index 0000000000000000000000000000000000000000..48f16582c5adcdbc064b53f385287f29
 +}
 diff --git a/crates/proxy/src/ninja/record.rs b/crates/proxy/src/ninja/record.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..8717ba2ce18c82592048f6f577ed964f2ef99fe0
+index 00000000..8717ba2c
 --- /dev/null
 +++ b/crates/proxy/src/ninja/record.rs
 @@ -0,0 +1,291 @@
@@ -3400,7 +3420,7 @@ index 0000000000000000000000000000000000000000..8717ba2ce18c82592048f6f577ed964f
 +}
 diff --git a/crates/proxy/src/ninja/tests.rs b/crates/proxy/src/ninja/tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..90ef66e1128b6bbe7aa2cc92327d784fc7df5b20
+index 00000000..90ef66e1
 --- /dev/null
 +++ b/crates/proxy/src/ninja/tests.rs
 @@ -0,0 +1,422 @@
@@ -3828,7 +3848,7 @@ index 0000000000000000000000000000000000000000..90ef66e1128b6bbe7aa2cc92327d784f
 +mod relay;
 diff --git a/crates/proxy/src/ninja/tests/relay.rs b/crates/proxy/src/ninja/tests/relay.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..cfc91a1d49cf220191f3862ea59ffefda01843db
+index 00000000..cfc91a1d
 --- /dev/null
 +++ b/crates/proxy/src/ninja/tests/relay.rs
 @@ -0,0 +1,152 @@
@@ -3986,10 +4006,10 @@ index 0000000000000000000000000000000000000000..cfc91a1d49cf220191f3862ea59ffefd
 +}
 diff --git a/crates/proxy/src/oppa.rs b/crates/proxy/src/oppa.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..fd03bebe6f6b0e36ff8415176a0a48276c60dbe7
+index 00000000..b7b63c0e
 --- /dev/null
 +++ b/crates/proxy/src/oppa.rs
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,157 @@
 +use std::{io, sync::Arc};
 +
 +use async_trait::async_trait;
@@ -4106,7 +4126,10 @@ index 0000000000000000000000000000000000000000..fd03bebe6f6b0e36ff8415176a0a4827
 +            .parse(body)?
 +            .ok_or_else(|| invalid_data("OPPA frame missing source"))?;
 +        let (dst, dest) = SOCKS
-+            .parse(&body[source..])?
++            .parse(
++                body.get(source..)
++                    .ok_or_else(|| invalid_data("OPPA source address exceeds frame"))?,
++            )?
 +            .ok_or_else(|| invalid_data("OPPA frame missing destination"))?;
 +        Ok(Decoded::Packet {
 +            addr: Some(dst),
@@ -4145,7 +4168,7 @@ index 0000000000000000000000000000000000000000..fd03bebe6f6b0e36ff8415176a0a4827
 +    }
 +}
 diff --git a/crates/proxy/src/ss/mod.rs b/crates/proxy/src/ss/mod.rs
-index b9cdffa086bb76b21515bff685c67e0f35b61ad2..7aff165384afddf372688196aee33c806f0be37f 100644
+index b9cdffa0..7aff1653 100644
 --- a/crates/proxy/src/ss/mod.rs
 +++ b/crates/proxy/src/ss/mod.rs
 @@ -1,6 +1,7 @@
@@ -4262,10 +4285,10 @@ index b9cdffa086bb76b21515bff685c67e0f35b61ad2..7aff165384afddf372688196aee33c80
  
 diff --git a/crates/proxy/src/ss/viewturbo.rs b/crates/proxy/src/ss/viewturbo.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..92bf009c73036e999b1ad88d928111fcb609e821
+index 00000000..7b81fcda
 --- /dev/null
 +++ b/crates/proxy/src/ss/viewturbo.rs
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,206 @@
 +use std::io::{self, IoSlice};
 +use std::pin::Pin;
 +use std::task::{Context, Poll, ready};
@@ -4345,13 +4368,20 @@ index 0000000000000000000000000000000000000000..92bf009c73036e999b1ad88d928111fc
 +    let prefix_len = rng.random_range(20..=60);
 +    let mut auth = Vec::with_capacity(token.len() + 28);
 +    let alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-+    let mut letters = || alphabet[rng.random_range(0..alphabet.len())];
++    let mut letters = || {
++        alphabet
++            .get(rng.random_range(0..alphabet.len()))
++            .copied()
++            .unwrap_or(b'X')
++    };
 +    prefix.extend((0..prefix_len).map(|_| letters()));
 +    prefix.extend_from_slice(HEADER_END);
 +    auth.extend_from_slice(token.as_bytes());
 +    auth.push(b':');
 +    auth.extend((0..27).map(|_| letters()));
-+    auth[1] = !auth[1];
++    if let Some(byte) = auth.get_mut(1) {
++        *byte = !*byte;
++    }
 +    (prefix, auth)
 +}
 +
@@ -4439,7 +4469,10 @@ index 0000000000000000000000000000000000000000..92bf009c73036e999b1ad88d928111fc
 +            }
 +            self.left -= data.len();
 +            for (offset, &byte) in data.iter().enumerate() {
-+                self.matched = if byte == HEADER_END[self.matched] {
++                self.matched = if HEADER_END
++                    .get(self.matched)
++                    .is_some_and(|expected| byte == *expected)
++                {
 +                    self.matched + 1
 +                } else {
 +                    usize::from(byte == b'\r')
@@ -4464,7 +4497,7 @@ index 0000000000000000000000000000000000000000..92bf009c73036e999b1ad88d928111fc
 +mod tests;
 diff --git a/crates/proxy/src/ss/viewturbo/tests.rs b/crates/proxy/src/ss/viewturbo/tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b09d74433c6d741412ff9ea2787507b38e8aadc8
+index 00000000..b09d7443
 --- /dev/null
 +++ b/crates/proxy/src/ss/viewturbo/tests.rs
 @@ -0,0 +1,374 @@
@@ -4843,7 +4876,7 @@ index 0000000000000000000000000000000000000000..b09d74433c6d741412ff9ea2787507b3
 +    .unwrap();
 +}
 diff --git a/crates/proxy/src/trojan.rs b/crates/proxy/src/trojan.rs
-index 9df222e7ca049df3a5f086b91a11e947141fd970..d0b1fe146a12926420c153aefc3c5a443e6ab7f6 100644
+index 9df222e7..d0b1fe14 100644
 --- a/crates/proxy/src/trojan.rs
 +++ b/crates/proxy/src/trojan.rs
 @@ -6,6 +6,7 @@ use concord_common::{
@@ -4914,7 +4947,7 @@ index 9df222e7ca049df3a5f086b91a11e947141fd970..d0b1fe146a12926420c153aefc3c5a44
          let dst = Address::new("example.com", 53);
 diff --git a/crates/proxy/src/trojan_fastup_tests.rs b/crates/proxy/src/trojan_fastup_tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b4dec76f29671ebdf2b97b0418aa86bbff06a637
+index 00000000..b4dec76f
 --- /dev/null
 +++ b/crates/proxy/src/trojan_fastup_tests.rs
 @@ -0,0 +1,142 @@
@@ -5062,10 +5095,10 @@ index 0000000000000000000000000000000000000000..b4dec76f29671ebdf2b97b0418aa86bb
 +}
 diff --git a/crates/proxy/src/vless/bitboo.rs b/crates/proxy/src/vless/bitboo.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b8b55a73b81dfe90a2ed8b942f1303abfa02ed9e
+index 00000000..a679edfc
 --- /dev/null
 +++ b/crates/proxy/src/vless/bitboo.rs
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,198 @@
 +use std::{
 +    io,
 +    time::{SystemTime, UNIX_EPOCH},
@@ -5152,8 +5185,8 @@ index 0000000000000000000000000000000000000000..b8b55a73b81dfe90a2ed8b942f1303ab
 +        }
 +        let kind = head[1];
 +        let code = u16::from_be_bytes([head[2], head[3]]);
-+        let sid = u32::from_be_bytes(head[4..8].try_into().unwrap());
-+        let mut size = u32::from_be_bytes(head[8..12].try_into().unwrap()) as usize;
++        let sid = u32::from_be_bytes([head[4], head[5], head[6], head[7]]);
++        let mut size = u32::from_be_bytes([head[8], head[9], head[10], head[11]]) as usize;
 +        if size > 1 << 24 {
 +            return Err(io::Error::new(
 +                io::ErrorKind::InvalidData,
@@ -5162,9 +5195,12 @@ index 0000000000000000000000000000000000000000..b8b55a73b81dfe90a2ed8b942f1303ab
 +        }
 +        while size > 0 {
 +            let part = size.min(buf.len());
-+            from.read_exact(&mut buf[..part]).await?;
++            let chunk = buf
++                .get_mut(..part)
++                .ok_or_else(|| io::Error::other("BitBoo frame buffer bounds"))?;
++            from.read_exact(chunk).await?;
 +            if kind == 0 && sid == SID {
-+                to.write_all(&buf[..part]).await?;
++                to.write_all(chunk).await?;
 +            }
 +            size -= part;
 +        }
@@ -5201,7 +5237,10 @@ index 0000000000000000000000000000000000000000..b8b55a73b81dfe90a2ed8b942f1303ab
 +                if n == 0 {
 +                    break;
 +                }
-+                frame(&mut write, 0, 0, &buf[..n]).await?;
++                let chunk = buf
++                    .get(..n)
++                    .ok_or_else(|| io::Error::other("BitBoo upload buffer bounds"))?;
++                frame(&mut write, 0, 0, chunk).await?;
 +            }
 +            frame(&mut write, CONTROL, 4, &[]).await?;
 +            write.shutdown().await
@@ -5259,7 +5298,7 @@ index 0000000000000000000000000000000000000000..b8b55a73b81dfe90a2ed8b942f1303ab
 +    }
 +}
 diff --git a/crates/proxy/src/vless/mod.rs b/crates/proxy/src/vless/mod.rs
-index 7f90b91782ef17c801871a58f4917f4305413a44..de6e1963ddac35131c3c12f92213beb758193a6e 100644
+index 7f90b917..de6e1963 100644
 --- a/crates/proxy/src/vless/mod.rs
 +++ b/crates/proxy/src/vless/mod.rs
 @@ -1,3 +1,4 @@
@@ -5320,10 +5359,10 @@ index 7f90b91782ef17c801871a58f4917f4305413a44..de6e1963ddac35131c3c12f92213beb7
      }))
 diff --git a/crates/proxy/src/x365.rs b/crates/proxy/src/x365.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d2018f4a08a896d97218db162004f60bb3403876
+index 00000000..3753470b
 --- /dev/null
 +++ b/crates/proxy/src/x365.rs
-@@ -0,0 +1,309 @@
+@@ -0,0 +1,316 @@
 +use std::io;
 +use std::pin::Pin;
 +use std::sync::Arc;
@@ -5348,7 +5387,11 @@ index 0000000000000000000000000000000000000000..d2018f4a08a896d97218db162004f60b
 +const MAGIC: &[u8; 4] = b"X365";
 +const TCP: u8 = 1;
 +const UDP: u8 = 2;
-+const XHTTP_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
++const XHTTP_UA: &str = concat!(
++    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) ",
++    "Chrome/120.0.",
++    "0.0 Safari/537.36"
++);
 +
 +struct X365 {
 +    info: OutboundInfo,
@@ -5398,7 +5441,11 @@ index 0000000000000000000000000000000000000000..d2018f4a08a896d97218db162004f60b
 +            return Poll::Ready(Err(invalid_data("x365: invalid response")));
 +        }
 +        while this.have < this.head.len() {
-+            let mut read = ReadBuf::new(&mut this.head[this.have..]);
++            let mut read = ReadBuf::new(
++                this.head
++                    .get_mut(this.have..)
++                    .ok_or_else(|| invalid_data("x365 header bounds"))?,
++            );
 +            ready!(Pin::new(&mut this.inner).poll_read(cx, &mut read))?;
 +            if read.filled().is_empty() {
 +                this.failed = true;
@@ -5569,7 +5616,6 @@ index 0000000000000000000000000000000000000000..d2018f4a08a896d97218db162004f60b
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
-+    use concord_config::proxy::XhttpOpts;
 +    use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 +
 +    #[tokio::test]
@@ -5602,7 +5648,7 @@ index 0000000000000000000000000000000000000000..d2018f4a08a896d97218db162004f60b
 +
 +    #[test]
 +    fn mg_x365_preserves_explicit_agent_and_data_boundary() {
-+        let mut t = Transport::Xhttp(Box::new(XhttpOpts::default()));
++        let mut t = Transport::Xhttp(Box::default());
 +        xhttp_user_agent(&mut t);
 +        let Transport::Xhttp(o) = &mut t else {
 +            panic!("transport changed");
@@ -5635,7 +5681,7 @@ index 0000000000000000000000000000000000000000..d2018f4a08a896d97218db162004f60b
 +}
 diff --git a/crates/proxy/testdata/ninja-go-aes128-pass.hex b/crates/proxy/testdata/ninja-go-aes128-pass.hex
 new file mode 100644
-index 0000000000000000000000000000000000000000..29cbbb79245410329dac650a708866fc32a2a10f
+index 00000000..29cbbb79
 --- /dev/null
 +++ b/crates/proxy/testdata/ninja-go-aes128-pass.hex
 @@ -0,0 +1,6 @@
@@ -5647,7 +5693,7 @@ index 0000000000000000000000000000000000000000..29cbbb79245410329dac650a708866fc
 +397d2f78b9820ee928041d9ab3955220abe2013f30d185f249fca2dddf60825ad974f9f55b258879094784eed7ba3c095c253e60f964d65236331ba67007c89e14b1b6ef9ae089224f9446dcfa190597e1381896d7875abc458da3640f193afba8e243606da6f80eabadc099f1ff92dd3dfa761941f513fae834c42e2de295443af1d300486c25c715e360fbb308d2ddb913cfd47bc8fb4e5ba4d52c17e0d3e6d384d47d5a73316aa723ca851a4d8b8542aa6b980c5aaa5aaa48795767f2e8aa4b4cb4476d46b3ee24e296d3cc30cc9fa886707e3135aabe124f4b177b00def5025c600ccfdea94819313f0af1b24e29c087c1e8a7dfa44af7f6f7a0484d4596f04e2bb01e83d76223285936e22035d75968038cfc05a1f3662518a774a8371801da06de25d465624ba1ec29e1760cc3784dafed351889545aa77e68e11e79201798b8f5fec8f43d814485df0a20e4458eb03466bbf4b5b55c1ce9b936d0d06a771044382b52b5b691d8e3a898c8dc66a0961f9584a10a3077dd816fb04d2103bfdebcd799a8d56a09e11e11193fe080f61bd6eaea2b121584365da61f6ecb52718f9554e57bf81b6e7f5d72e03352d7f5d9dc0c2c8dfe8ae10253c21c69f9428d061446a5b266a303548ac0cc57ca123d188a02d8f6ca93d3803765cae52f98966843a7973539b325dec0
 diff --git a/crates/proxy/tests/fixtures/mg_profile.yaml b/crates/proxy/tests/fixtures/mg_profile.yaml
 new file mode 100644
-index 0000000000000000000000000000000000000000..0fb1465b6b2668e07bdc05c12c414a0d541ff26a
+index 00000000..0fb1465b
 --- /dev/null
 +++ b/crates/proxy/tests/fixtures/mg_profile.yaml
 @@ -0,0 +1,115 @@
@@ -5768,7 +5814,7 @@ index 0000000000000000000000000000000000000000..0fb1465b6b2668e07bdc05c12c414a0d
 +  - MATCH,DIRECT
 diff --git a/crates/proxy/tests/mg_app_fixture.rs b/crates/proxy/tests/mg_app_fixture.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..f7022c5954bfcaa779a14396d8849c4a2a19dfdd
+index 00000000..f7022c59
 --- /dev/null
 +++ b/crates/proxy/tests/mg_app_fixture.rs
 @@ -0,0 +1,110 @@
@@ -5883,7 +5929,7 @@ index 0000000000000000000000000000000000000000..f7022c5954bfcaa779a14396d8849c4a
 +    }
 +}
 diff --git a/crates/transport/Cargo.toml b/crates/transport/Cargo.toml
-index 80b5135b6aa9b6391ec75c14e6f9ee6f05ba2675..b3bb4486e63487f1b2ad2f5efd77946e40e5fc06 100644
+index 80b5135b..b3bb4486 100644
 --- a/crates/transport/Cargo.toml
 +++ b/crates/transport/Cargo.toml
 @@ -32,6 +32,7 @@ bytes = { workspace = true }
@@ -5903,7 +5949,7 @@ index 80b5135b6aa9b6391ec75c14e6f9ee6f05ba2675..b3bb4486e63487f1b2ad2f5efd77946e
  rustls = { workspace = true }
  tokio-rustls = { workspace = true }
 diff --git a/crates/transport/src/lib.rs b/crates/transport/src/lib.rs
-index cc5594f3d09c6985e55cb63c2a59ec9bf3de2f3f..f10855ae2bd142ecf2764340e5c89d8a20754334 100644
+index cc5594f3..f10855ae 100644
 --- a/crates/transport/src/lib.rs
 +++ b/crates/transport/src/lib.rs
 @@ -165,6 +165,9 @@ pub fn shadow_tls_dial(dial: DialFn, client: Arc<ShadowTlsClient>, host: String)
@@ -5943,7 +5989,7 @@ index cc5594f3d09c6985e55cb63c2a59ec9bf3de2f3f..f10855ae2bd142ecf2764340e5c89d8a
                      h2_transport::connect(stream, opts, &self.tasks).await?
                  }
 diff --git a/crates/transport/src/ws/mod.rs b/crates/transport/src/ws/mod.rs
-index 5c3132deee5905404644bd992006df3d0f15e89b..3280d14fb889a57997816d6cf2eca89524f6109b 100644
+index 5c3132de..3280d14f 100644
 --- a/crates/transport/src/ws/mod.rs
 +++ b/crates/transport/src/ws/mod.rs
 @@ -1,6 +1,9 @@
@@ -5969,7 +6015,7 @@ index 5c3132deee5905404644bd992006df3d0f15e89b..3280d14fb889a57997816d6cf2eca895
              .is_some_and(|v| v.split(',').any(|t| t.trim().eq_ignore_ascii_case(want)))
 diff --git a/crates/transport/src/ws/ninja.rs b/crates/transport/src/ws/ninja.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..832c20cf1bae94b4735343249ee97909765478be
+index 00000000..832c20cf
 --- /dev/null
 +++ b/crates/transport/src/ws/ninja.rs
 @@ -0,0 +1,94 @@
@@ -6068,7 +6114,7 @@ index 0000000000000000000000000000000000000000..832c20cf1bae94b4735343249ee97909
 +    }
 +}
 diff --git a/crates/transport/src/xhttp/mod.rs b/crates/transport/src/xhttp/mod.rs
-index 5f5166b142c9aa8c36389a3f95833e2b353b21b6..dd975e876003701e78bee173f243c9540c6ce9df 100644
+index 5f5166b1..dd975e87 100644
 --- a/crates/transport/src/xhttp/mod.rs
 +++ b/crates/transport/src/xhttp/mod.rs
 @@ -90,6 +90,7 @@ pub struct XhttpClient {
@@ -6130,7 +6176,7 @@ index 5f5166b142c9aa8c36389a3f95833e2b353b21b6..dd975e876003701e78bee173f243c954
          Ok(Box::new(XhttpConn::new(
              writer,
 diff --git a/schema/config-schema.json b/schema/config-schema.json
-index 5df614b6af3de9ca33e94d8401fd1960f4095760..a847a1648314e829745080028169477b777909ae 100644
+index 5df614b6..a847a164 100644
 --- a/schema/config-schema.json
 +++ b/schema/config-schema.json
 @@ -540,7 +540,11 @@

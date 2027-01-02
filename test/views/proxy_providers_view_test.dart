@@ -1,3 +1,6 @@
+@Tags(['native-editor-io']) // Run native editor I/O outside the shared bundle.
+library;
+
 import 'dart:async';
 import 'dart:io';
 
@@ -19,6 +22,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' hide context;
+import 'package:test/test.dart' show Tags;
 
 import '../helpers/context_menu.dart';
 import '../helpers/core_mocks.dart';

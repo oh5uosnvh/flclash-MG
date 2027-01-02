@@ -161,16 +161,21 @@ void main() {
   }
 
   testWidgets('without groups the title only opens Profiles', (tester) async {
-    addTearDown(tester.ensureSemantics().dispose);
     listNone();
     await pumpCard(tester);
     expect(find.text('No Proxy group yet'), findsOneWidget);
     await pumpCard(tester, density: DashboardDensity.mobile);
     expect(find.text('No Proxy group yet'), findsOneWidget);
     final title = find.text('Proxy group');
-    final actions = tester.getSemantics(title).getSemanticsData();
-    expect(actions.hasAction(SemanticsAction.tap), isFalse);
-    expect(actions.hasAction(SemanticsAction.longPress), isTrue);
+    final semantics = tester.ensureSemantics();
+    try {
+      await tester.pump();
+      final actions = tester.getSemantics(title).getSemanticsData();
+      expect(actions.hasAction(SemanticsAction.tap), isFalse);
+      expect(actions.hasAction(SemanticsAction.longPress), isTrue);
+    } finally {
+      semantics.dispose();
+    }
     await tester.tap(title);
     await tester.pumpAndSettle();
     expect(find.byType(ProxiesView), findsNothing);

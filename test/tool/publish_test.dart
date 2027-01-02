@@ -221,49 +221,49 @@ void main() {
     });
   });
 
-  YamlMap workflowJobs() {
-    final workflow =
-        loadYaml(File('.github/workflows/build.yaml').readAsStringSync())
-            as YamlMap;
-    return workflow['jobs'] as YamlMap;
-  }
+  YamlMap workflow() =>
+      loadYaml(File('.github/workflows/build.yaml').readAsStringSync())
+          as YamlMap;
 
-  YamlList releaseSteps() => workflowJobs()['upload']['steps'] as YamlList;
-
-  test('a release waits for every check a push runs', () {
-    final jobs = workflowJobs();
+  test('candidate packages wait for every required check', () {
+    final jobs = workflow()['jobs'] as YamlMap;
     final checks = jobs['dart']['if'];
     final gated = [
       for (final MapEntry(:key, :value) in jobs.entries)
         if ((value as YamlMap)['if'] == checks) key,
     ];
+    final needs = jobs['build']['needs'] as YamlList;
 
     expect(gated, contains('rust-core'));
-    expect(jobs['upload']['needs'] as YamlList, containsAll(gated));
+    expect(needs, containsAll(gated));
+    expect(needs, containsAll([
+      'version',
+      'rust-core',
+      'dart',
+      'android',
+      'desktop',
+      'plugins',
+      'rust',
+      'windows-helper-test',
+    ]));
   });
 
-  test('a release is announced once its packages are out, and pruned last', () {
-    final steps = [
-      for (final step in releaseSteps()) (step as YamlMap)['name'] as String?,
-    ];
-    int at(String name) {
-      expect(steps, contains(name));
-      return steps.indexOf(name);
-    }
-
-    final announced = at('Post to Telegram');
-    expect(announced, greaterThan(at('Release')));
-    expect(announced, greaterThan(at('Push to Homebrew tap')));
-    expect(announced, greaterThan(at('Push to fdroid repo')));
-    expect(at('Delete superseded prereleases'), steps.length - 1);
-  });
-
-  test('the prune fails when a page of the release list does', () {
-    final prune = releaseSteps().cast<YamlMap>().singleWhere(
-      (step) => step['name'] == 'Delete superseded prereleases',
+  test('candidate pushes are branch-only and publish artifacts, not releases', () {
+    final candidate = workflow();
+    final triggers = candidate['on'] as YamlMap;
+    final push = triggers['push'] as YamlMap;
+    final jobs = candidate['jobs'] as YamlMap;
+    final steps = jobs['build']['steps'] as YamlList;
+    final artifact = steps.cast<YamlMap>().singleWhere(
+      (step) => step['uses'] == 'actions/upload-artifact@v4',
     );
 
-    expect(prune['run'], contains('gh api --paginate'));
-    expect(prune['shell'], 'bash', reason: 'GitHub adds pipefail to bash');
+    expect(push['branches'], ['integration/v098-pre12-mg-bitboo']);
+    expect(push.containsKey('tags'), isFalse);
+    expect(triggers.containsKey('workflow_dispatch'), isTrue);
+    expect(candidate['permissions'], {'contents': 'read'});
+    expect(jobs.containsKey('upload'), isFalse);
+    expect(artifact['with']['path'], './dist');
+    expect(artifact['with']['if-no-files-found'], 'error');
   });
 }
