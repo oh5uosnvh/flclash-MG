@@ -251,6 +251,20 @@ void main() {
     );
   });
 
+  test('candidate packaging passes the validated tag on every runner', () {
+    final jobs = workflow()['jobs'] as YamlMap;
+    final version = jobs['version'] as YamlMap;
+    expect(version['outputs']['tag'], r'${{ steps.tag.outputs.tag }}');
+    final resolver = (version['steps'] as YamlList).cast<YamlMap>().singleWhere(
+      (step) => step['id'] == 'tag',
+    );
+    expect(resolver['run'], contains(r'echo "tag=$TAG" >> "$GITHUB_OUTPUT"'));
+    final setup = (jobs['build']['steps'] as YamlList)
+        .cast<YamlMap>()
+        .singleWhere((step) => step['name'] == 'Setup');
+    expect(setup['run'], contains(r"--tag '${{ needs.version.outputs.tag }}'"));
+  });
+
   test(
     'candidate pushes are branch-only and publish artifacts, not releases',
     () {

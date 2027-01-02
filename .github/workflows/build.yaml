@@ -382,6 +382,7 @@ jobs:
     if: github.repository == 'oh5uosnvh/flclash-MG' && github.ref == 'refs/heads/integration/v098-pre12-mg-bitboo'
     runs-on: ubuntu-latest
     outputs:
+      tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
     steps:
       - name: Checkout
@@ -406,6 +407,7 @@ jobs:
           if ((build <= ${committed:-0})); then
             build=$((committed + 1))
           fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$name+$build" >> "$GITHUB_OUTPUT"
           echo "$TAG builds $name+$build"
 
@@ -605,9 +607,8 @@ jobs:
       - name: Setup
         env:
           ANDROID_NDK_HOME: ${{ steps.build-ndk.outputs.ndk-path }}
-          MG_BASE_TAG: v0.9.8-pre.1+2
         # `dart run` first runs every build hook for this runner, Linux GTK and the Core included; the packager builds them for the target itself.
-        run: dart tool/package.dart ${{ matrix.platform }} ${{ matrix.platform == 'macos' && format('--arch {0}', matrix.arch) || '' }} --tag "$MG_BASE_TAG" -v
+        run: dart tool/package.dart ${{ matrix.platform }} ${{ matrix.platform == 'macos' && format('--arch {0}', matrix.arch) || '' }} --tag '${{ needs.version.outputs.tag }}' -v
 
       - name: Upload
         uses: actions/upload-artifact@v4
