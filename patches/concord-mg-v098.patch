@@ -1,3 +1,43 @@
+diff --git a/.agents/reference-choices/tunables/proxy.md b/.agents/reference-choices/tunables/proxy.md
+index 6dd6d253..e04ffbd8 100644
+--- a/.agents/reference-choices/tunables/proxy.md
++++ b/.agents/reference-choices/tunables/proxy.md
+@@ -242,6 +242,11 @@
+ | `proxy::trusttunnel::session::IDLE_TIMEOUT` | 30 s | B | mihomo `d46a8e8b` sets its HTTP/2 transport's `IdleConnTimeout` to DefaultSessionTimeout = 30 s (`transport/trusttunnel/client.go:112`, `protocol.go:29`); same value. |
+ | `proxy::trusttunnel::session::MAX_FIELD_SECTION` | 10 MiB | B | quic-go's HTTP/3 client takes response headers up to 10 << 20 when `MaxResponseHeaderBytes` is unset (metacubex/quic-go `2548683b76f4` `http3/client.go:33`), as mihomo leaves it; same value. |
+ | `proxy::trusttunnel::session::PING_INTERVAL` | 30 s | B | Analogue: sing-mux's h2mux client, whose idleTimeout of 30 s is its `ReadIdleTimeout` (metacubex/sing-mux `v0.3.12` `h2mux.go:23`, `:179`); same value. mihomo's TrustTunnel client sets none and keeps a dead connection until TCP gives up; the PING finds it. |
++| `proxy::blackstone::MAX_PREFIX` | 64 KiB | B | The legacy sing-box fork (`a6c1c7740caf`, `protocol/xhttp/cipher.go:264-289`) rejects an unrecognized response prelude after 65536 buffered bytes. Concord uses the same 64 KiB budget for the last candidate marker offset, rather than for the entire buffered reply (`crates/proxy/src/blackstone.rs:187-203`). |
++| `proxy::blackstone::MAX_WRITE` | 16 KiB | B | Analogue: the legacy sing-box fork's BitBoo writer splits application writes at 16384 bytes (`a6c1c7740caf`, `transport/bitboo/bitmux.go:25`, `:104-116`). Its Blackstone writer has no corresponding cap (`protocol/xhttp/cipher.go:192-209`). Concord drains the previous staged write before accepting another, and caps each staged plaintext slice at the same 16 KiB (`crates/proxy/src/blackstone.rs:289-311`); this is not a Blackstone frame size. |
++| `proxy::ninja::core::MAX_CHUNK` | 16383 | B | The legacy sing-box fork keeps a sealed chunk small enough for one flush by capping the payload at `maxChunkPayload = 0x3fff` (`a6c1c7740caf`, `transport/ninja/conn.go:38-39`, `:378-385`). Concord uses the same send-side cap for subsequent core records (`crates/proxy/src/ninja/core.rs:120-130`). |
++| `proxy::ninja::core::MAX_FIRST_PAYLOAD` | `MAX_BODY - 64` | C | The first core body has a 16-bit length and always includes at least 64 bytes of padding (`crates/proxy/src/ninja/core.rs:18-22`, `:53-66`; `crates/proxy/src/ninja/pass.rs:18-26`), so `MAX_BODY - 64` is a coarse upper bound. The encoder also subtracts actual address, padding and framing overhead as applicable (`crates/proxy/src/ninja/core.rs:112-130`); this is not the legacy Go writer's first-payload cap. |
++| `proxy::vless::bitboo::CHUNK` | 16 KiB | B | The legacy sing-box fork's BitBoo writer segments data at `maxFramePayload = 16384` (`a6c1c7740caf`, `transport/bitboo/bitmux.go:25`, `:104-116`). Concord uses the same size for upload chunks, also sizing the local duplex and download scratch buffer to one such chunk (`crates/proxy/src/vless/bitboo.rs:75`, `:95-103`, `:128-143`); the receiver can stream larger frames. |
+ | `proxy::vless::encryption::record::MAX_PLAINTEXT` | 8192 | B | mihomo `transport/vless/encryption/common.go:46-52` splits writes at 8192 to avoid another copy on peer reads. |
+ | `proxy::vless::encryption::server::TICKET_GRACE` | 120 s | B | mihomo Alpha `d46a8e8b` `transport/vless/encryption/server.go:279` schedules ticket cleanup at `(now + max(SecondsFrom, SecondsTo))/60 + 2` minutes, keeping tickets 1–2 minutes past their configured lifetime; Concord applies the 2-minute (120 s) upper bound directly on a monotonic clock without a background sweeper. |
+ | `proxy::vmess::stream::MIN_BUFFER` | 16384 | B | sing-vmess reads the body through a chunk reader of ReadChunkSize = 16384 (`protocol.go:26`), as mihomo's sing-vmess does; same size. |
+@@ -256,3 +261,23 @@
+ | `proxy::wireguard::tunnel::IDLE_TICK` | 90 s | C | A tunnel is retired after two quiet ticks, idle at least 180 s = wireguard-go RejectAfterTime (`device/constants.go:22`): past that, reusing the tunnel needs a new handshake anyway, so retiring sooner only adds handshakes. sing-box keeps the device up (`transport/wireguard/endpoint.go:279-285`). |
+ | `proxy::link::xhttp_quic::IDLE_TIMEOUT` | 300 s | B | mihomo Alpha `d46a8e8b` `transport/xhttp/client.go:27,171` ConnIdleTimeout. |
+ | `proxy::link::xhttp_quic::KEEP_ALIVE` | 10 s | B | mihomo Alpha `d46a8e8b` `transport/xhttp/client.go:30,160-166` QuicgoH3KeepAlivePeriod; disabled for negative input, positive input capped at local idle/2; metacubex/quic-go `2548683b76f4` `connection.go:2432-2436` instead uses negotiated idle/2 (Quinn exposes neither a getter nor a post-connect keepalive setter). |
++
++## Wire And Format Constants
++
++The Go references below are from the legacy sing-box fork at `a6c1c7740caf`, not upstream sing-box. Where no Go source is cited, the Concord source documents the implemented layout.
++
++| Item or module | Spec |
++|---|---|
++| `proxy::blackstone::SESSION`, `proxy::blackstone::RANDOM_PREFIX` | Blackstone's request prelude has a 68-byte session field followed by 60 random bytes, placing the marker at byte offset 128. Legacy Go `protocol/xhttp/cipher.go:24-29`, `:141-150`; Concord `crates/proxy/src/blackstone.rs:130-141`. |
++| `proxy::blackstone::IV` | Blackstone uses a 16-byte IV field and marker width. Legacy Go `protocol/xhttp/cipher.go:24-29`, `:141-150`; Concord writes and validates the IV width in `crates/proxy/src/blackstone.rs:132-142`, `:206-223`. |
++| `proxy::ninja::core::META_LEN` | Ninja's first request metadata is 12 bytes: two one-byte fields, an eight-byte timestamp, and a two-byte body length. Legacy Go `transport/ninja/conn.go:36`, `:321-327`; Concord `crates/proxy/src/ninja/core.rs:53-64`. |
++| `proxy::ninja::core::RESPONSE_LEN` | First response metadata is one byte, a 16-byte banner, an eight-byte timestamp, and two two-byte lengths (29 bytes before the tag). Legacy Go `transport/ninja/conn.go:249`, `:267-271`; Concord `crates/proxy/src/ninja/core.rs:175-195`. |
++| `proxy::ninja::crypto::PASS_CONTEXT` | Fixed 32-byte Ninja Pass derivation context. Legacy Go `passConst` in `transport/ninja/pass.go:36-41`; Concord `crates/proxy/src/ninja/crypto.rs:16-19`, `:179-203`. |
++| `proxy::ninja::crypto::PASS_SALT_LEN` | Ninja Pass's initial salt field is 12 bytes. Legacy Go `transport/ninja/pass.go:34`, `:155`, `:178`; Concord uses `aead::NONCE_LEN` for the same wire width (`crates/proxy/src/ninja/crypto.rs:21`, `crates/proxy/src/ninja/pass.rs:90-96`, `:123-125`). |
++| `proxy::ninja::crypto::TOKEN_LEN` | Ninja's request token field is 16 bytes. Legacy Go `transport/ninja/crypto.go:23-24`; Concord `crates/proxy/src/ninja/core.rs:45-51`. |
++| `proxy::ninja::record::CHUNK_LEN` | A Ninja chunk header has two 16-bit length fields (4 bytes before the tag). Legacy Go `transport/ninja/conn.go:401-403`, `transport/ninja/pass.go:224-226`; Concord `crates/proxy/src/ninja/record.rs:26-32`. |
++| `proxy::ninja::record::MAX_BODY` | The core's total-body length is a 16-bit field; the Pass layout separately bounds the sum of payload and padding to the same 65535 bytes. Legacy Go `transport/ninja/conn.go:401-403`, `transport/ninja/pass.go:211-219`, `:266-273`; Concord `crates/proxy/src/ninja/record.rs:36-48`. |
++| `proxy::ninja::record::TAG_LEN` | Ninja sealed headers and bodies have a 16-byte authentication tag. Legacy Go `transport/ninja/method.go:43`; Concord `crates/proxy/src/ninja/record.rs:98-105`. |
++| `proxy::oppa::SOURCE` | OPPA sends a fixed seven-byte SOCKS IPv4 source placeholder (`0.0.0.0:0`) before the destination in outgoing UDP frames. The implemented layout is in `crates/proxy/src/oppa.rs:87-102`, exercised at `:134-143`; the receive side parses a source address rather than requiring the placeholder. |
++| `proxy::vless::bitboo::MAGIC`, `proxy::vless::bitboo::CONTROL`, `proxy::vless::bitboo::SID` | The BitBoo-R single-stream client writes magic `0x62`, control frame kind `1`, and stream ID `3`. Legacy Go `transport/bitboo/bitmux.go:16-25`, `:54-59`, `:81-86`; Concord `crates/proxy/src/vless/bitboo.rs:49-65`, `:175-178`. |
++| `proxy::x365::TCP`, `proxy::x365::UDP` | The X365 request command byte is `1` for TCP and `2` for UDP in the implemented layout (`crates/proxy/src/x365.rs:22-24`, `:38-44`, `:165`, `:178`); the TCP request fixture checks the literal command at `:257-259`. |
 diff --git a/Cargo.lock b/Cargo.lock
 index 6fac0e7e..73ae54c2 100644
 --- a/Cargo.lock
@@ -221,10 +261,10 @@ index 00000000..fd288c44
 +    }
 +}
 diff --git a/crates/config/src/proxy/parse.rs b/crates/config/src/proxy/parse.rs
-index 8ea3e64f..2ecb9a4d 100644
+index 8ea3e64f..be10af2f 100644
 --- a/crates/config/src/proxy/parse.rs
 +++ b/crates/config/src/proxy/parse.rs
-@@ -10,8 +10,11 @@ use self::tls::{
+@@ -10,15 +10,18 @@ use self::tls::{
  };
  mod easytier;
  mod masque;
@@ -234,8 +274,17 @@ index 8ea3e64f..2ecb9a4d 100644
  mod transport;
 +mod trojan;
  mod trusttunnel;
++mod vless;
  use self::transport::{shadow_tls_opts, smux_opts, transport};
++use self::vless::parse_vless;
  mod wireguard;
+ use self::wireguard::parse_wireguard;
+ 
+-use base64::Engine as _;
+-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+ use indexmap::IndexMap;
+ use serde_json::Value;
+ 
 @@ -62,6 +65,10 @@ pub const T1_PROXY_TYPES: &[&str] = &[
      "naive",
      "easytier",
@@ -319,106 +368,33 @@ index 8ea3e64f..2ecb9a4d 100644
          "hysteria2" => ProxyKind::Hysteria2(Box::new(parse_hysteria2(f)?)),
          "tuic" => ProxyKind::Tuic(Box::new(parse_tuic(f)?)),
          "anytls" => ProxyKind::AnyTls(Box::new(parse_anytls(f)?)),
-@@ -368,14 +401,93 @@ fn parse_vmess(f: &mut Fields<'_>) -> R<VmessOpts> {
- 
- fn parse_vless(f: &mut Fields<'_>) -> R<VlessOpts> {
-     let (server, port) = server_port(f)?;
--    let uuid = f.req_string("uuid")?;
-+    let original_uuid = f.req_string("uuid")?;
-+    let marker = bitboo_marker(&original_uuid);
-+    let uuid = marker
-+        .map_or(original_uuid.as_str(), |(uuid, _)| uuid)
-+        .to_owned();
-     let mut tls = tls_opts(f, "servername")?;
-     tls.enabled = f.boolean("tls")?;
--    let network = f.string("network")?;
-+    let mut network = f.string("network")?;
-+    if marker.is_some() {
-+        network = "xhttp".to_owned();
-+    }
-     let transport = transport(f, &network)?;
-     ignore_ws_reality(f, &tls, &transport);
-     let (packet_addr, xudp, packet_encoding) = packet_fields(f)?;
-+    let (bitboo, transport) = if let Some((_, r)) = marker {
-+        if uuid::Uuid::parse_str(&uuid).is_err() {
-+            return unavailable("BitBoo requires a valid VLESS UUID");
-+        }
-+        if tls.skip_cert_verify || tls.is_reality() || tls.jls.is_some() || tls.shadow_tls.is_some()
-+        {
-+            return unavailable("BitBoo requires verified TLS without extra TLS layers");
-+        }
-+        tls.enabled = true;
-+        let Transport::Xhttp(mut opts) = transport else {
-+            unreachable!("xhttp selected above")
-+        };
-+        let mut take = |name: &str| {
-+            opts.headers
-+                .iter()
-+                .position(|(key, _)| key.eq_ignore_ascii_case(name))
-+                .and_then(|index| {
-+                    opts.headers
-+                        .shift_remove_index(index)
-+                        .map(|(_, value)| value)
-+                })
-+        };
-+        let psk = take("x-bitboo-psk");
-+        let identity = take("x-bitboo-header");
-+        let _route = take("x-bitboo-route");
-+        opts.headers.retain(|key, _| {
-+            !key.to_ascii_lowercase().starts_with("x-bitboo-")
-+                && !key.eq_ignore_ascii_case("x-bt-sig")
-+        });
-+        if r {
-+            let Some(identity) = identity.filter(|s| !s.is_empty()) else {
-+                return unavailable("BitBoo-R requires an issued identity header");
-+            };
-+            if identity.len() > 24_000 {
-+                return unavailable("BitBoo-R identity header too large");
-+            }
-+            let identity = base64::engine::general_purpose::STANDARD
-+                .decode(&identity)
-+                .or_else(|_| URL_SAFE_NO_PAD.decode(&identity))
-+                .or_else(|_| hex::decode(&identity));
-+            let Ok(identity) = identity else {
-+                return unavailable("invalid BitBoo-R identity header encoding");
-+            };
-+            if identity.is_empty() || tls.certificate.is_empty() || tls.private_key.is_empty() {
-+                return unavailable(
-+                    "BitBoo-R requires an issued client certificate and private key",
-+                );
-+            }
-+            if tls.server_name.is_empty() {
-+                tls.server_name.clone_from(&opts.host);
-+            }
-+            tls.alpn.clear();
-+            (Some(Bitboo::R { identity }), Transport::Tcp)
-+        } else {
-+            let Some(psk) = psk.filter(|s| !s.is_empty()) else {
-+                return unavailable("BitBoo-D requires a PSK");
-+            };
-+            opts.download = None;
-+            opts.request = Default::default();
-+            opts.request.mode = "stream-one".into();
-+            opts.request.x_padding_bytes = "300".into();
-+            opts.headers
-+                .insert("User-Agent".into(), "Mozilla/5.0".into());
-+            opts.headers.insert("Accept".into(), "*/*".into());
-+            opts.reuse = Some(Default::default());
-+            tls.alpn = vec!["h2".into()];
-+            (Some(Bitboo::D { psk }), Transport::Xhttp(opts))
-+        }
-+    } else {
-+        (None, transport)
-+    };
-     Ok(VlessOpts {
-+        bitboo,
-         server,
-         port,
-         uuid,
-@@ -389,36 +501,6 @@ fn parse_vless(f: &mut Fields<'_>) -> R<VlessOpts> {
+@@ -366,59 +399,6 @@ fn parse_vmess(f: &mut Fields<'_>) -> R<VmessOpts> {
      })
  }
  
+-fn parse_vless(f: &mut Fields<'_>) -> R<VlessOpts> {
+-    let (server, port) = server_port(f)?;
+-    let uuid = f.req_string("uuid")?;
+-    let mut tls = tls_opts(f, "servername")?;
+-    tls.enabled = f.boolean("tls")?;
+-    let network = f.string("network")?;
+-    let transport = transport(f, &network)?;
+-    ignore_ws_reality(f, &tls, &transport);
+-    let (packet_addr, xudp, packet_encoding) = packet_fields(f)?;
+-    Ok(VlessOpts {
+-        server,
+-        port,
+-        uuid,
+-        flow: f.string("flow")?,
+-        encryption: f.string("encryption")?,
+-        tls,
+-        transport,
+-        packet_addr,
+-        xudp,
+-        packet_encoding,
+-    })
+-}
+-
 -fn parse_trojan(f: &mut Fields<'_>) -> R<TrojanOpts> {
 -    let (server, port) = server_port(f)?;
 -    let password = f.req_string("password")?;
@@ -452,7 +428,7 @@ index 8ea3e64f..2ecb9a4d 100644
  fn port_or_ports(f: &mut Fields<'_>, port: u16, ports_key: &str, what: &str) -> R<String> {
      let ports = f.string(ports_key)?;
      if port == 0 && ports.is_empty() {
-@@ -549,6 +631,30 @@ fn parse_anytls(f: &mut Fields<'_>) -> R<AnyTlsOpts> {
+@@ -549,6 +529,30 @@ fn parse_anytls(f: &mut Fields<'_>) -> R<AnyTlsOpts> {
      })
  }
  
@@ -782,6 +758,17 @@ index 00000000..fb868686
 +    }
 +    Ok(out)
 +}
+diff --git a/crates/config/src/proxy/parse/tls.rs b/crates/config/src/proxy/parse/tls.rs
+index b2c8930c..34ab65a9 100644
+--- a/crates/config/src/proxy/parse/tls.rs
++++ b/crates/config/src/proxy/parse/tls.rs
+@@ -1,4 +1,6 @@
+ use super::*;
++use base64::Engine as _;
++use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+ use concord_common::plugin::ShadowTlsVersion;
+ 
 diff --git a/crates/config/src/proxy/parse/trojan.rs b/crates/config/src/proxy/parse/trojan.rs
 new file mode 100644
 index 00000000..463e5a5a
@@ -861,14 +848,194 @@ index 00000000..463e5a5a
 +        _ => Ok(f.string("mpw")?),
 +    }
 +}
+diff --git a/crates/config/src/proxy/parse/vless.rs b/crates/config/src/proxy/parse/vless.rs
+new file mode 100644
+index 00000000..2c2a26ce
+--- /dev/null
++++ b/crates/config/src/proxy/parse/vless.rs
+@@ -0,0 +1,109 @@
++use base64::Engine as _;
++use base64::engine::general_purpose::URL_SAFE_NO_PAD;
++
++use super::{
++    Bitboo, Fields, R, Transport, VlessOpts, bitboo_marker, ignore_ws_reality, packet_fields,
++    server_port, tls_opts, transport, unavailable,
++};
++
++pub(super) fn parse_vless(f: &mut Fields<'_>) -> R<VlessOpts> {
++    let (server, port) = server_port(f)?;
++    let original_uuid = f.req_string("uuid")?;
++    let marker = bitboo_marker(&original_uuid);
++    let uuid = marker
++        .map_or(original_uuid.as_str(), |(uuid, _)| uuid)
++        .to_owned();
++    let mut tls = tls_opts(f, "servername")?;
++    tls.enabled = f.boolean("tls")?;
++    let mut network = f.string("network")?;
++    if marker.is_some() {
++        network = "xhttp".to_owned();
++    }
++    let transport = transport(f, &network)?;
++    ignore_ws_reality(f, &tls, &transport);
++    let (packet_addr, xudp, packet_encoding) = packet_fields(f)?;
++    let (bitboo, transport) = if let Some((_, r)) = marker {
++        if uuid::Uuid::parse_str(&uuid).is_err() {
++            return unavailable("BitBoo requires a valid VLESS UUID");
++        }
++        if tls.skip_cert_verify || tls.is_reality() || tls.jls.is_some() || tls.shadow_tls.is_some()
++        {
++            return unavailable("BitBoo requires verified TLS without extra TLS layers");
++        }
++        tls.enabled = true;
++        let Transport::Xhttp(mut opts) = transport else {
++            unreachable!("xhttp selected above")
++        };
++        let mut take = |name: &str| {
++            opts.headers
++                .iter()
++                .position(|(key, _)| key.eq_ignore_ascii_case(name))
++                .and_then(|index| {
++                    opts.headers
++                        .shift_remove_index(index)
++                        .map(|(_, value)| value)
++                })
++        };
++        let psk = take("x-bitboo-psk");
++        let identity = take("x-bitboo-header");
++        let _route = take("x-bitboo-route");
++        opts.headers.retain(|key, _| {
++            !key.to_ascii_lowercase().starts_with("x-bitboo-")
++                && !key.eq_ignore_ascii_case("x-bt-sig")
++        });
++        if r {
++            let Some(identity) = identity.filter(|s| !s.is_empty()) else {
++                return unavailable("BitBoo-R requires an issued identity header");
++            };
++            if identity.len() > 24_000 {
++                return unavailable("BitBoo-R identity header too large");
++            }
++            let identity = base64::engine::general_purpose::STANDARD
++                .decode(&identity)
++                .or_else(|_| URL_SAFE_NO_PAD.decode(&identity))
++                .or_else(|_| hex::decode(&identity));
++            let Ok(identity) = identity else {
++                return unavailable("invalid BitBoo-R identity header encoding");
++            };
++            if identity.is_empty() || tls.certificate.is_empty() || tls.private_key.is_empty() {
++                return unavailable(
++                    "BitBoo-R requires an issued client certificate and private key",
++                );
++            }
++            if tls.server_name.is_empty() {
++                tls.server_name.clone_from(&opts.host);
++            }
++            tls.alpn.clear();
++            (Some(Bitboo::R { identity }), Transport::Tcp)
++        } else {
++            let Some(psk) = psk.filter(|s| !s.is_empty()) else {
++                return unavailable("BitBoo-D requires a PSK");
++            };
++            opts.download = None;
++            opts.request = Default::default();
++            opts.request.mode = "stream-one".into();
++            opts.request.x_padding_bytes = "300".into();
++            opts.headers
++                .insert("User-Agent".into(), "Mozilla/5.0".into());
++            opts.headers.insert("Accept".into(), "*/*".into());
++            opts.reuse = Some(Default::default());
++            tls.alpn = vec!["h2".into()];
++            (Some(Bitboo::D { psk }), Transport::Xhttp(opts))
++        }
++    } else {
++        (None, transport)
++    };
++    Ok(VlessOpts {
++        bitboo,
++        server,
++        port,
++        uuid,
++        flow: f.string("flow")?,
++        encryption: f.string("encryption")?,
++        tls,
++        transport,
++        packet_addr,
++        xudp,
++        packet_encoding,
++    })
++}
 diff --git a/crates/config/src/proxy/types.rs b/crates/config/src/proxy/types.rs
-index 7c1232c0..b6c46b0e 100644
+index 7c1232c0..618c7340 100644
 --- a/crates/config/src/proxy/types.rs
 +++ b/crates/config/src/proxy/types.rs
-@@ -317,8 +317,35 @@ pub struct VmessOpts {
+@@ -5,6 +5,10 @@ use indexmap::IndexMap;
+ 
+ use crate::congestion::{BbrProfile, Congestion};
+ 
++mod legacy;
++pub(crate) use legacy::bitboo_marker;
++pub use legacy::{Bitboo, BlackstoneOpts, OppaOpts, VlessOpts, X365Opts};
++
+ #[derive(Clone, Debug, Default, PartialEq, Eq)]
+ pub struct CommonOpts {
+     pub tfo: bool,
+@@ -317,20 +321,6 @@ pub struct VmessOpts {
      pub authenticated_length: bool,
  }
  
+-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+-pub struct VlessOpts {
+-    pub server: String,
+-    pub port: u16,
+-    pub uuid: String,
+-    pub flow: String,
+-    pub encryption: String,
+-    pub tls: TlsOpts,
+-    pub transport: Transport,
+-    pub packet_addr: bool,
+-    pub xudp: bool,
+-    pub packet_encoding: String,
+-}
+-
+ #[derive(Clone, Debug, Default, PartialEq, Eq)]
+ pub struct TrojanSsOpts {
+     pub enabled: bool,
+@@ -343,6 +333,7 @@ pub struct TrojanOpts {
+     pub server: String,
+     pub port: u16,
+     pub password: String,
++    pub mpw: String,
+     pub tls: TlsOpts,
+     pub transport: Transport,
+     pub ss: Option<TrojanSsOpts>,
+@@ -714,7 +705,8 @@ impl ProxyDef {
+     pub fn carries_udp_unmuxed(&self) -> bool {
+         use super::ProxyKind;
+         match &self.kind {
+-            ProxyKind::Http(_) | ProxyKind::Ssh(_) => false,
++            ProxyKind::Http(_) | ProxyKind::Ssh(_) | ProxyKind::Ninja(_) => false,
++            ProxyKind::Blackstone(o) => self.common.udp && o.udp_over_tcp,
+             ProxyKind::Hysteria(_)
+             | ProxyKind::Hysteria2(_)
+             | ProxyKind::Tuic(_)
+@@ -745,6 +737,10 @@ impl ProxyDef {
+             ProxyKind::Ss(_)
+             | ProxyKind::Vmess(_)
+             | ProxyKind::Vless(_)
++            | ProxyKind::Oppa(_)
++            | ProxyKind::X365(_)
++            | ProxyKind::Blackstone(_)
++            | ProxyKind::Ninja(_)
+             | ProxyKind::Trojan(_)
+             | ProxyKind::Hysteria2(_)
+             | ProxyKind::Tuic(_)
+diff --git a/crates/config/src/proxy/types/legacy.rs b/crates/config/src/proxy/types/legacy.rs
+new file mode 100644
+index 00000000..5b882277
+--- /dev/null
++++ b/crates/config/src/proxy/types/legacy.rs
+@@ -0,0 +1,71 @@
++use super::{TlsOpts, Transport};
++
 +#[derive(Clone, PartialEq, Eq)]
 +pub enum Bitboo {
 +    D { psk: String },
@@ -895,16 +1062,21 @@ index 7c1232c0..b6c46b0e 100644
 +    }
 +}
 +
- #[derive(Clone, Debug, Default, PartialEq, Eq)]
- pub struct VlessOpts {
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct VlessOpts {
 +    pub bitboo: Option<Bitboo>,
-     pub server: String,
-     pub port: u16,
-     pub uuid: String,
-@@ -331,6 +358,35 @@ pub struct VlessOpts {
-     pub packet_encoding: String,
- }
- 
++    pub server: String,
++    pub port: u16,
++    pub uuid: String,
++    pub flow: String,
++    pub encryption: String,
++    pub tls: TlsOpts,
++    pub transport: Transport,
++    pub packet_addr: bool,
++    pub xudp: bool,
++    pub packet_encoding: String,
++}
++
 +#[derive(Clone, Debug, Default, PartialEq, Eq)]
 +pub struct OppaOpts {
 +    pub server: String,
@@ -933,39 +1105,6 @@ index 7c1232c0..b6c46b0e 100644
 +    pub udp_over_tcp: bool,
 +    pub udp_over_tcp_version: u8,
 +}
-+
- #[derive(Clone, Debug, Default, PartialEq, Eq)]
- pub struct TrojanSsOpts {
-     pub enabled: bool,
-@@ -343,6 +399,7 @@ pub struct TrojanOpts {
-     pub server: String,
-     pub port: u16,
-     pub password: String,
-+    pub mpw: String,
-     pub tls: TlsOpts,
-     pub transport: Transport,
-     pub ss: Option<TrojanSsOpts>,
-@@ -714,7 +771,8 @@ impl ProxyDef {
-     pub fn carries_udp_unmuxed(&self) -> bool {
-         use super::ProxyKind;
-         match &self.kind {
--            ProxyKind::Http(_) | ProxyKind::Ssh(_) => false,
-+            ProxyKind::Http(_) | ProxyKind::Ssh(_) | ProxyKind::Ninja(_) => false,
-+            ProxyKind::Blackstone(o) => self.common.udp && o.udp_over_tcp,
-             ProxyKind::Hysteria(_)
-             | ProxyKind::Hysteria2(_)
-             | ProxyKind::Tuic(_)
-@@ -745,6 +803,10 @@ impl ProxyDef {
-             ProxyKind::Ss(_)
-             | ProxyKind::Vmess(_)
-             | ProxyKind::Vless(_)
-+            | ProxyKind::Oppa(_)
-+            | ProxyKind::X365(_)
-+            | ProxyKind::Blackstone(_)
-+            | ProxyKind::Ninja(_)
-             | ProxyKind::Trojan(_)
-             | ProxyKind::Hysteria2(_)
-             | ProxyKind::Tuic(_)
 diff --git a/crates/config/src/proxy/warn.rs b/crates/config/src/proxy/warn.rs
 index 48a4e6eb..3322cb21 100644
 --- a/crates/config/src/proxy/warn.rs
@@ -2551,10 +2690,10 @@ index 00000000..16963d76
 +}
 diff --git a/crates/proxy/src/ninja/crypto.rs b/crates/proxy/src/ninja/crypto.rs
 new file mode 100644
-index 00000000..9194e71e
+index 00000000..4a342d38
 --- /dev/null
 +++ b/crates/proxy/src/ninja/crypto.rs
-@@ -0,0 +1,227 @@
+@@ -0,0 +1,221 @@
 +use std::io;
 +
 +use aes::cipher::{Block, BlockCipherEncrypt, KeyInit};
@@ -2715,12 +2854,6 @@ index 00000000..9194e71e
 +            }
 +        };
 +        Ok(block.into())
-+    }
-+
-+    #[cfg(test)]
-+    pub(super) fn authenticate_request(&self, salt: &[u8], token: &[u8]) -> io::Result<()> {
-+        aws_lc_rs::constant_time::verify_slices_are_equal(&self.token(salt)?, token)
-+            .map_err(|_| invalid("request token authentication failed"))
 +    }
 +}
 +
@@ -3420,7 +3553,7 @@ index 00000000..8717ba2c
 +}
 diff --git a/crates/proxy/src/ninja/tests.rs b/crates/proxy/src/ninja/tests.rs
 new file mode 100644
-index 00000000..90ef66e1
+index 00000000..c22da84b
 --- /dev/null
 +++ b/crates/proxy/src/ninja/tests.rs
 @@ -0,0 +1,422 @@
@@ -3544,7 +3677,7 @@ index 00000000..90ef66e1
 +    let mut input = plaintext.as_slice();
 +    let salt = exact(&mut input, keys.salt_len()).await;
 +    let token = exact(&mut input, TOKEN_LEN).await;
-+    keys.authenticate_request(&salt, &token).unwrap();
++    assert_eq!(keys.token(&salt).unwrap().as_slice(), token);
 +    let mut c = keys.cipher(&salt).unwrap();
 +    let mut meta = exact(&mut input, 12 + TAG_LEN).await;
 +    let plain = c.open(&mut meta, "fixture authentication failed").unwrap();
@@ -6248,6 +6381,42 @@ index c916e31e..b99798b2 100644
    # --- Nodes without a server ---
  
    # Connect directly, for a direct route with its own interface or IP version.
+diff --git a/fuzz/Cargo.lock b/fuzz/Cargo.lock
+index 1c21bfce..7d307910 100644
+--- a/fuzz/Cargo.lock
++++ b/fuzz/Cargo.lock
+@@ -1006,6 +1006,7 @@ dependencies = [
+  "concord-tls",
+  "concord-transport",
+  "crc32fast",
++ "ctr",
+  "easytier-core",
+  "easytier-proto",
+  "flate2",
+@@ -1016,6 +1017,7 @@ dependencies = [
+  "h3-quinn",
+  "hex",
+  "hickory-proto 0.26.4",
++ "hkdf",
+  "hmac 0.13.0",
+  "http",
+  "http-body-util",
+@@ -1039,6 +1041,7 @@ dependencies = [
+  "serde_json",
+  "sha1 0.11.0",
+  "sha2 0.11.1",
++ "sha3",
+  "shadowsocks",
+  "shake",
+  "thiserror 2.0.21",
+@@ -1138,6 +1141,7 @@ dependencies = [
+  "quinn",
+  "rand 0.10.4",
+  "scopeguard",
++ "sha1 0.11.0",
+  "sha2 0.11.1",
+  "tokio",
+  "tokio-util",
 diff --git a/schema/config-schema.json b/schema/config-schema.json
 index 5df614b6..a847a164 100644
 --- a/schema/config-schema.json

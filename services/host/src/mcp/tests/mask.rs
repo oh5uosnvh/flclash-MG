@@ -141,6 +141,7 @@ fn what_may_be_shown_are_names_the_core_knows() {
         include_str!("../../../../../concord/crates/config/src/proxy/parse/transport.rs"),
         include_str!("../../../../../concord/crates/config/src/proxy/parse/tls.rs"),
         include_str!("../../../../../concord/crates/config/src/proxy/parse/trojan.rs"),
+        include_str!("../../../../../concord/crates/config/src/proxy/parse/vless.rs"),
         include_str!("../../../../../concord/crates/config/src/proxy/parse/wireguard.rs"),
         include_str!("../../../../../concord/crates/config/src/proxy/parse/trusttunnel.rs"),
         include_str!("../../../../../concord/crates/config/src/listener/parse.rs"),

@@ -58,6 +58,7 @@ Map<String, ({Set<String> top, Set<String> nested})> concordProxyReaders() {
     'parse/transport',
     'parse/trojan',
     'parse/trusttunnel',
+    'parse/vless',
     'parse/wireguard',
     'openvpn',
     'rematch',
