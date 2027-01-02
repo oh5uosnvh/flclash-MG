@@ -136,7 +136,10 @@ class CoreClient(
             timeouts.schedule(
                 {
                     val error = CoreCallException("timeout", "$method did not answer in $millis ms")
-                    if (call.result.completeExceptionally(error)) cancel(call)
+                    // Claim the pending entry before completing the future, whose callbacks can run inline.
+                    if (call.session?.pending?.remove(call.id) != null && call.result.completeExceptionally(error)) {
+                        cancel(call)
+                    }
                 },
                 millis,
                 TimeUnit.MILLISECONDS,
@@ -370,7 +373,7 @@ class CoreClient(
         id: Long,
         message: JsonObject,
     ) {
-        val entry = live.pending[id] ?: return
+        val entry = live.pending.remove(id) ?: return
         val error = message.getAsJsonObject("error")
         if (error != null) {
             entry.result.completeExceptionally(failure(error))

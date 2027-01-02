@@ -378,7 +378,7 @@ class CoreClientTest {
     @Test
     fun `a watch whose answer lands as its time runs out hands no event to the consumer it reported lost`() {
         val core = FakeCore { _, _ -> null }
-        // The timeout logs its failure before the watch cleans up, while the open is still pending to its answer.
+        // Hold the timeout in its failure callback while the late response arrives.
         val ending = CountDownLatch(1)
         val answered = CountDownLatch(1)
         val client =
@@ -387,16 +387,19 @@ class CoreClientTest {
                 answered.await()
             })
         val lost = CountDownLatch(1)
-        val seen = CopyOnWriteArrayList<Int>()
-        client.watch("traffic.watch", emptyMap(), { lost.countDown() }) { seen.add(1) }
-        assertTrue(ending.await(5, TimeUnit.SECONDS))
-
-        core.push("""{"jsonrpc":"2.0","id":${core.idOf("traffic.watch")},$OPENED}""")
-        answered.countDown()
+        val seen = CopyOnWriteArrayList<String>()
+        client.watch(
+            "traffic.watch", emptyMap(), { lost.countDown() }, { seen.add("snapshot") },
+        ) { seen.add("event") }
+        try {
+            assertTrue(ending.await(5, TimeUnit.SECONDS))
+            core.push("""{"jsonrpc":"2.0","id":${core.idOf("traffic.watch")},$OPENED}""")
+            core.push("""{"jsonrpc":"2.0","method":"${'$'}/event","params":{"sub":7,"seq":1,"data":[{}]}}""")
+            assertTrue(seen.isEmpty())
+        } finally {
+            answered.countDown()
+        }
         assertTrue(lost.await(5, TimeUnit.SECONDS))
-        core.push("""{"jsonrpc":"2.0","method":"${'$'}/event","params":{"sub":7,"seq":1,"data":[{}]}}""")
-
-        assertTrue(seen.isEmpty())
     }
 
     @Test
