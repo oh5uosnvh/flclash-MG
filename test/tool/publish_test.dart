@@ -236,34 +236,40 @@ void main() {
 
     expect(gated, contains('rust-core'));
     expect(needs, containsAll(gated));
-    expect(needs, containsAll([
-      'version',
-      'rust-core',
-      'dart',
-      'android',
-      'desktop',
-      'plugins',
-      'rust',
-      'windows-helper-test',
-    ]));
-  });
-
-  test('candidate pushes are branch-only and publish artifacts, not releases', () {
-    final candidate = workflow();
-    final triggers = candidate['on'] as YamlMap;
-    final push = triggers['push'] as YamlMap;
-    final jobs = candidate['jobs'] as YamlMap;
-    final steps = jobs['build']['steps'] as YamlList;
-    final artifact = steps.cast<YamlMap>().singleWhere(
-      (step) => step['uses'] == 'actions/upload-artifact@v4',
+    expect(
+      needs,
+      containsAll([
+        'version',
+        'rust-core',
+        'dart',
+        'android',
+        'desktop',
+        'plugins',
+        'rust',
+        'windows-helper-test',
+      ]),
     );
-
-    expect(push['branches'], ['integration/v098-pre12-mg-bitboo']);
-    expect(push.containsKey('tags'), isFalse);
-    expect(triggers.containsKey('workflow_dispatch'), isTrue);
-    expect(candidate['permissions'], {'contents': 'read'});
-    expect(jobs.containsKey('upload'), isFalse);
-    expect(artifact['with']['path'], './dist');
-    expect(artifact['with']['if-no-files-found'], 'error');
   });
+
+  test(
+    'candidate pushes are branch-only and publish artifacts, not releases',
+    () {
+      final candidate = workflow();
+      final triggers = candidate['on'] as YamlMap;
+      final push = triggers['push'] as YamlMap;
+      final jobs = candidate['jobs'] as YamlMap;
+      final steps = jobs['build']['steps'] as YamlList;
+      final artifact = steps.cast<YamlMap>().singleWhere(
+        (step) => step['uses'] == 'actions/upload-artifact@v4',
+      );
+
+      expect(push['branches'], ['integration/v098-pre12-mg-bitboo']);
+      expect(push.containsKey('tags'), isFalse);
+      expect(triggers.containsKey('workflow_dispatch'), isTrue);
+      expect(candidate['permissions'], {'contents': 'read'});
+      expect(jobs.containsKey('upload'), isFalse);
+      expect(artifact['with']['path'], './dist');
+      expect(artifact['with']['if-no-files-found'], 'error');
+    },
+  );
 }
