@@ -1,3 +1,6 @@
+@Tags(['desktop-window-host']) // Keep the shared Host cache out of this suite.
+library;
+
 import 'dart:async';
 import 'dart:io';
 
@@ -105,10 +108,7 @@ void main() {
   late bool isMaximized;
   late bool isFullScreen;
 
-  setUpAll(() async {
-    loadAppLocalizations(const Locale('en'));
-  });
-
+  setUpAll(() => loadAppLocalizations(const Locale('en')));
   setUp(() {
     _RecordingSystemAction.calls.clear();
     isAlwaysOnTop = false;

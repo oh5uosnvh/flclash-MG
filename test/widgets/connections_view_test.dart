@@ -95,18 +95,28 @@ void main() {
     expect(builtItems, lessThan(connections.length));
     expect(find.textContaining('host-99.com'), findsOneWidget);
 
-    await tester.scrollUntilVisible(
-      find.textContaining('host-0.com'),
-      -800,
-      scrollable: find
-          .descendant(
-            of: find.byType(RecordMinuteList<int>),
-            matching: find.byType(Scrollable),
-          )
-          .first,
-    );
+    final oldest = find.textContaining('host-0.com');
+    final list = find
+        .descendant(
+          of: find.byType(RecordMinuteList<int>),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    final position = tester.state<ScrollableState>(list).position;
+    // Drive the offset directly: a synthetic drag can miss the scrolling area.
+    for (var step = 0; step < connections.length; step++) {
+      if (oldest.evaluate().isNotEmpty) break;
+      final next = position.pixels - position.viewportDimension / 2;
+      position.jumpTo(
+        next
+            .clamp(position.minScrollExtent, position.maxScrollExtent)
+            .toDouble(),
+      );
+      await tester.pump();
+    }
 
-    expect(find.textContaining('host-0.com'), findsOneWidget);
+    expect(oldest, findsOneWidget);
+    await tester.ensureVisible(oldest);
     expect(tester.takeException(), null);
 
     await tester.pumpWidget(const SizedBox.shrink());
